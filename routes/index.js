@@ -7,6 +7,7 @@ var passportUtils = require('../utils/passport');
 var requireAppCheck = require('../utils/appCheck');
 
 var controller = require('../controllers');
+var rateLimit = require('express-rate-limit').rateLimit;
 
 
 
@@ -22,6 +23,14 @@ router.get('/getGameServerTime', function (req, res, next) {
 	return res.json({ time: d.toUTCString() });
 });
 
+
+// Public legal pages + account-deletion request form (Google Play User Data policy).
+var deletionRequestLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+router.get('/privacy', controller.legal.privacy);
+router.get('/terms', controller.legal.terms);
+router.get('/legal.css', function (req, res) { res.sendFile(require('path').join(__dirname, '..', 'public', 'legal.css')); });
+router.get('/account/delete', controller.legal.deleteAccountForm);
+router.post('/account/delete', deletionRequestLimiter, controller.legal.submitDeleteAccount);
 
 router.post('/registerPhoneNumber', requireAppCheck, controller.registration.registerPhoneNumber);
 router.post('/verifyCode', requireAppCheck, controller.registration.verifyCode);

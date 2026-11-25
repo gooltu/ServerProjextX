@@ -298,3 +298,43 @@ admin.replaceFutureTasks = async function (req, res, next) {
     next(err);
   }
 };
+
+// Team JewelChat is the ordinary chat account of user 1. The admin console logs in to the chat
+// server as that user, with the same password the mobile app derives for any user and
+// controllers/mongooseim.js check_password re-derives: the {id, scode} JWT, unsigned time.
+const TEAM_USER_ID = 1;
+const CHAT_DOMAIN = 'jewelchat.net';
+
+admin.getChatCredential = async function (req, res, next) {
+  try {
+    let team = await knex('jcusers').where({ id: TEAM_USER_ID }).first('id', 'scode');
+    if (!team)
+      return res.status(404).json({ error: true, message: 'Team JewelChat user not found' });
+
+    let password = jwt.sign({ id: team.id, scode: team.scode }, config.secret, { noTimestamp: true });
+    await knex('adminlogs').insert({ admin_id: req.user.id, action: 'chat_credential', target_user_id: TEAM_USER_ID });
+
+    return res.json({ error: false, jid: `${TEAM_USER_ID}@${CHAT_DOMAIN}`, domain: CHAT_DOMAIN, password });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const MAX_NAME_IDS = 200;
+
+// Labels for the chat console's conversation list: ?ids=2,5,9.
+admin.getUserNames = async function (req, res, next) {
+  try {
+    let ids = [...new Set(String(req.query.ids || '').split(',').map(Number))]
+      .filter((id) => Number.isInteger(id) && id > 0);
+    if (ids.length === 0)
+      return badRequest(res, 'ids is required');
+    if (ids.length > MAX_NAME_IDS)
+      return badRequest(res, `At most ${MAX_NAME_IDS} ids`);
+
+    let users = await knex('jcusers').whereIn('id', ids).select('id', 'name', 'phone');
+    return res.json({ error: false, users });
+  } catch (err) {
+    next(err);
+  }
+};

@@ -25,3 +25,17 @@ if (config.adminSecret && config.adminSecret === config.secret) {
 // The admin web app's origin, the only one allowed through CORS on /admin.
 config.adminOrigin = process.env.ADMIN_ORIGIN || (config.env === 'production' ? null : 'http://localhost:8081');
 
+
+// Shared secret embedded in MongooseIM's mongoose_push pool path_prefix
+// (/mongooseim/pushnotification/<secret>/). No production fallback: unset means the push
+// route 404s for every caller.
+config.pushPathSecret = process.env.PUSH_PATH_SECRET || (config.env === 'production' ? null : 'dev-push-secret');
+
+// MongooseIM admin GraphQL API (utils/mongooseAdmin.js), used to remove a user's chat-side
+// data (MAM, roster, MUC Light, push subscriptions) when processing an account deletion.
+config.mongooseAdminUrl = process.env.MIM_ADMIN_URL || (config.env === 'production' ? 'https://chat.jewelchat.net/api/graphql' : 'http://localhost:5280/api/graphql');
+config.mongooseAdminUser = process.env.MIM_ADMIN_USER || (config.env === 'production' ? null : 'admin');
+config.mongooseAdminPassword = process.env.MIM_ADMIN_PASSWORD || (config.env === 'production' ? null : 'dev-admin-password');
+
+// XMPP domain users are registered under (JIDs are <jcusers.id>@<domain>).
+config.xmppDomain = process.env.XMPP_DOMAIN || 'jewelchat.net';

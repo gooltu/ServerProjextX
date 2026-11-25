@@ -22,7 +22,12 @@ const MUTABLE_TABLES = [
   'gifttaskdetails',
   'gifttaskusers',
   'admins',
-  'adminlogs'
+  'adminlogs',
+  'deletion_requests',
+  'market',
+  'wallet',
+  'walletlog',
+  'allgifts'
 ];
 
 async function truncateAll() {

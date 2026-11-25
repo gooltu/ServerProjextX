@@ -42,10 +42,13 @@ router.get('/me', adminAuth, controller.admin.me);
 
 router.get('/users/suspicious', adminAuth, controller.admin.getSuspiciousUsers);
 router.get('/users/search', adminAuth, controller.admin.searchUsers);
+router.get('/users/names', adminAuth, controller.admin.getUserNames);
 router.get('/users/:id', adminAuth, controller.admin.getUser);
 
 router.post('/users/:id/futuretasks', adminAuth, controller.admin.appendFutureTasks);
 router.put('/users/:id/futuretasks', adminAuth, controller.admin.replaceFutureTasks);
+
+router.get('/chat/credential', adminAuth, controller.admin.getChatCredential);
 
 router.get('/tasks', adminAuth, controller.admin.getTaskCatalog);
 router.get('/jeweltypes', adminAuth, controller.admingifts.getJewelTypes);
@@ -55,6 +58,10 @@ router.post('/gifts/image', adminAuth, express.raw({ type: 'image/*', limit: '5m
 router.post('/gifts', adminAuth, controller.admingifts.createGift);
 router.put('/gifts/:id', adminAuth, controller.admingifts.updateGift);
 router.put('/gifts/:id/enabled', adminAuth, controller.admingifts.setGiftEnabled);
+
+router.get('/deletionRequests', adminAuth, controller.admindeletions.listDeletionRequests);
+router.post('/deletionRequests/:id/process', adminAuth, controller.admindeletions.processDeletionRequest);
+router.post('/deletionRequests/:id/reject', adminAuth, controller.admindeletions.rejectDeletionRequest);
 
 
 

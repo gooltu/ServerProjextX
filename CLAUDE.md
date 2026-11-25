@@ -26,8 +26,9 @@ docker compose logs -f app     # tail logs (console.log/console.error go straigh
 docker compose down            # stop + remove (deliberate; won't auto-restart after this)
 ```
 
-There is no test suite, linter, or build step configured in this repo (no `test`/`lint`/`build`
-script in `package.json`).
+Tests: `npm run test:db:up` (MySQL 8 on :13307, tmpfs), then `npm test` (Jest + supertest, `test/`).
+`test/helpers/db.js`'s `MUTABLE_TABLES` must list every per-user table a test touches; it truncates
+them before each test. There's no linter or build step.
 
 There are three knexfiles, and this split matters:
 - `knexfile.js` — gitignored, root-level, just re-exports the two below so the Knex CLI can find
@@ -60,7 +61,9 @@ route-handler functions and talks directly to `db/knex.js` (no repository/servic
 ~23 tables: `jcusers`, `jewels`, `jeweltype`, `scores`, `tasks`/`taskdetails`/`taskusers`,
 `gifttasks`/`gifttaskdetails`/`gifttaskusers`, `achievements`/`achievementusers`,
 `factory`/`factorymaterial`/`factoryuser`/`factorylogs`, `wallet`/`walletlog`, `market`,
-`diamondlog`/`coinlog`/`pointlog`, `allgifts`, `invite`). Seed data lives in
+`diamondlog`/`coinlog`/`pointlog`, `allgifts`, `invite`). Later migrations add `futuretasks`,
+`admins`/`adminlogs`, and `deletion_requests` (`20261125120000_account_deletion.js`, which also makes
+`adminlogs.target_user_id` `ON DELETE SET NULL`). Seed data lives in
 `db/seeds/development/shows_seed*.js` — these use Bluebird `Promise.all()`, which requires an
 **array** argument; passing bare comma-separated promises silently fails at runtime.
 
@@ -83,3 +86,23 @@ removing a config value.
 intentional, paired with Docker's `restart: unless-stopped` policy to self-heal crashed containers.
 It only handles `SIGINT`, not `SIGTERM`, so `docker stop`/`docker compose down` will wait out the
 full grace period before force-killing.
+
+## Push notifications (MongooseIM → here → FCM)
+
+`POST /mongooseim/pushnotification/:pushSecret/v3/notification/:deviceid` is called by MongooseIM's `mod_push_service_mongoosepush` when a message reaches a user with no live session. `:deviceid` is the FCM token the app registered over XMPP (XEP-0357).
+- **Path secret:** `:pushSecret` must equal `PUSH_PATH_SECRET` (constant-time compare). A mismatch is a 404. The old unsecured path is gone. MongooseIM's `mongoose_push` pool `path_prefix` carries the same secret.
+- **Message mapping:** `utils/buildFcmMessage.js` is a pure mapper, tested in `test/push.test.js`. `alert.title` is the sender's bare JID for 1:1, or the MUC Light room JID for groups. The sender's name is looked up by `jcusers.id`, which is the JID node, not the phone.
+- **Sending:** `controllers/mongooseim.js` sends through `getFirebaseAdmin().messaging().send()`. If the Firebase service-account env vars are unset, the push is logged and dropped. Stale tokens are swallowed with a 200.
+- **FCM payload:** channel `messages`, data `{chatRoomJid, title, isGroup}`. The app's notification-tap routing reads exactly these keys.
+
+## Account deletion (Google Play)
+
+Deletion is **request-based**. Self-serve deletion is deliberately not offered, because the OTP is currently fixed at `888888`, so a self-serve delete would let anyone delete anyone.
+1. A user submits their phone at `GET/POST /account/delete` (`controllers/legal.js`, rate-limited). The request is stored in `deletion_requests` with status `pending`. The response is identical whether or not the number is registered.
+2. An admin processes it with `node scripts/process-deletion.js [<id>]` or `GET /admin/deletionRequests` + `POST /admin/deletionRequests/:id/process|reject` (`controllers/admindeletions.js`).
+3. `utils/processDeletion.js` runs the deletion in this order:
+   - It calls `utils/mongooseAdmin.removeUser` (MongooseIM admin GraphQL `account.removeUser`, using `MIM_ADMIN_*`) **first**. MongooseIM then calls back into `POST /mongooseim/remove_user` (HTTP-auth contract, 204 while the `jcusers` row still exists). This runs MongooseIM's own cleanup: MAM, roster, MUC Light membership, vCard and push subscriptions. Any error aborts with nothing deleted.
+   - Then `utils/deleteUser.js` deletes every per-user table in one transaction: the `USER_ID_TABLES` list, `market` rows as seller or buyer, `invite` rows naming the phone, and `jcusers.reference` pointers, which are nulled. The `jcusers` row is deleted last.
+   - **Add any new per-user table to `USER_ID_TABLES`.**
+
+Public legal pages are `GET /privacy`, `/terms` and `/legal.css` (`public/`). The policy text is a draft and needs legal review.

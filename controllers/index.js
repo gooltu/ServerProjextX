@@ -14,6 +14,8 @@ var controllers = module.exports = {
   market :  require('./market'),
   uploads : require('./uploads'),
   admin : require('./admin'),
-  admingifts : require('./admingifts')
+  admingifts : require('./admingifts'),
+  legal : require('./legal'),
+  admindeletions : require('./admindeletions')
 
 };
