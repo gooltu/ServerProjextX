@@ -33,7 +33,12 @@ config.pushPathSecret = process.env.PUSH_PATH_SECRET || (config.env === 'product
 
 // MongooseIM admin GraphQL API (utils/mongooseAdmin.js), used to remove a user's chat-side
 // data (MAM, roster, MUC Light, push subscriptions) when processing an account deletion.
-config.mongooseAdminUrl = process.env.MIM_ADMIN_URL || (config.env === 'production' ? 'https://chat.jewelchat.net/api/graphql' : 'http://localhost:5280/api/graphql');
+// It listens on its own port (5551) that is NOT behind the ALB. In production there's no
+// fixed URL: mongooseAdmin.js looks up the running instances of MIM_ADMIN_ASG_NAME and calls
+// one by private IP. Setting MIM_ADMIN_URL skips that lookup.
+config.mongooseAdminUrl = process.env.MIM_ADMIN_URL || (config.env === 'production' ? null : 'http://localhost:5551/api/graphql');
+config.mongooseAdminAsgName = process.env.MIM_ADMIN_ASG_NAME || 'mongooseim-asg';
+config.mongooseAdminPort = parseInt(process.env.MIM_ADMIN_PORT || '5551', 10);
 config.mongooseAdminUser = process.env.MIM_ADMIN_USER || (config.env === 'production' ? null : 'admin');
 config.mongooseAdminPassword = process.env.MIM_ADMIN_PASSWORD || (config.env === 'production' ? null : 'dev-admin-password');
 
