@@ -49,6 +49,8 @@ router.post('/users/:id/reset', adminAuth, controller.admin.resetUser);
 
 router.post('/users/:id/futuretasks', adminAuth, controller.admin.appendFutureTasks);
 router.put('/users/:id/futuretasks', adminAuth, controller.admin.replaceFutureTasks);
+router.post('/users/:id/futuretasks/activate', adminAuth, controller.admin.activateFutureTask);
+router.put('/users/:id/jewels', adminAuth, controller.admin.setJewels);
 
 router.get('/chat/credential', adminAuth, controller.admin.getChatCredential);
 

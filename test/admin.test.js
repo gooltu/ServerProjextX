@@ -7,6 +7,7 @@ const {
   createTestUser,
   createScores,
   createTaskUserRow,
+  createJewels,
   setFutureTasks
 } = require('./helpers/fixtures');
 const { mintAccessToken, mintAdminToken } = require('./helpers/auth');
@@ -278,6 +279,96 @@ describe('admin.js', () => {
       const res = await request().post('/admin/users/999999/futuretasks').set('Authorization', `Bearer ${token}`)
         .send({ entries: [{ task_id: 5, is_bomb: false }] });
       expect(res.status).toBe(404);
+    });
+  });
+
+  describe('game control (E2E test accounts only)', () => {
+    const pooled = () => createTestUser({ phone: '919000000042' });
+
+    test('setJewels sets counts, keeps total_count, adds missing rows, and logs', async () => {
+      const { admin, token } = await authedAdmin();
+      const user = await pooled();
+      await createJewels(user.id, { 3: 5, 9: 7 });
+
+      const res = await request().put(`/admin/users/${user.id}/jewels`).set('Authorization', `Bearer ${token}`)
+        .send({ jewels: [{ jeweltype_id: 3, count: 2 }, { jeweltype_id: 4, count: 6 }] });
+      expect(res.status).toBe(200);
+
+      const rows = await knex('jewels').where({ user_id: user.id }).orderBy('jeweltype_id')
+        .select('jeweltype_id', 'count', 'total_count');
+      expect(rows).toEqual([
+        { jeweltype_id: 3, count: 2, total_count: 5 },
+        { jeweltype_id: 4, count: 6, total_count: 6 },
+        { jeweltype_id: 9, count: 7, total_count: 7 }
+      ]);
+      expect(res.body.jewels).toEqual(rows);
+      const logs = await knex('adminlogs').where({ admin_id: admin.id, action: 'jewels_set', target_user_id: user.id });
+      expect(logs).toHaveLength(1);
+    });
+
+    test('setJewels validates its input', async () => {
+      const { token } = await authedAdmin();
+      const user = await pooled();
+      const bodies = [
+        {},
+        { jewels: [] },
+        { jewels: [{ jeweltype_id: 3, count: -1 }] },
+        { jewels: [{ jeweltype_id: 3, count: 100001 }] },
+        { jewels: [{ jeweltype_id: 3, count: 1 }, { jeweltype_id: 3, count: 2 }] },
+        { jewels: [{ jeweltype_id: 9999, count: 1 }] }
+      ];
+      for (const body of bodies) {
+        const res = await request().put(`/admin/users/${user.id}/jewels`).set('Authorization', `Bearer ${token}`).send(body);
+        expect(res.status).toBe(400);
+      }
+      expect(await knex('jewels').where({ user_id: user.id })).toHaveLength(0);
+    });
+
+    test('both refuse an account outside the test pool, and an unknown user', async () => {
+      const { token } = await authedAdmin();
+      const real = await createTestUser({ phone: '919876543210' });
+      await setFutureTasks(real.id, [{ task_id: 5, is_bomb: false }]);
+
+      let res = await request().put(`/admin/users/${real.id}/jewels`).set('Authorization', `Bearer ${token}`)
+        .send({ jewels: [{ jeweltype_id: 3, count: 50 }] });
+      expect(res.status).toBe(403);
+      res = await request().post(`/admin/users/${real.id}/futuretasks/activate`).set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(403);
+      expect(await knex('jewels').where({ user_id: real.id })).toHaveLength(0);
+      expect(await knex('taskusers').where({ user_id: real.id })).toHaveLength(0);
+
+      res = await request().post('/admin/users/999999/futuretasks/activate').set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(404);
+    });
+
+    test('activate turns the next queued entry into a current task (bombs get their timer)', async () => {
+      const { admin, token } = await authedAdmin();
+      const user = await pooled();
+      await setFutureTasks(user.id, [
+        { task_id: 120, is_bomb: true, bomb_minutes: 2 },
+        { task_id: 10, is_bomb: false }
+      ]);
+
+      const before = Date.now();
+      let res = await request().post(`/admin/users/${user.id}/futuretasks/activate`).set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(200);
+      expect(res.body.activated).toBe(true);
+      expect(res.body.futuretasks).toEqual([{ task_id: 10, is_bomb: false }]);
+
+      const bomb = await knex('taskusers').where({ user_id: user.id, task_id: 120 }).first();
+      expect(bomb.is_bomb).toBe(1);
+      expect(bomb.bomb_status).toBe(0);
+      // knex writes JS Dates in the process's local time zone, so read it back the same way.
+      const fuse = new Date(bomb.completed_at.replace(' ', 'T')).getTime() - before;
+      expect(fuse).toBeGreaterThan(60 * 1000);
+      expect(fuse).toBeLessThan(3 * 60 * 1000);
+
+      res = await request().post(`/admin/users/${user.id}/futuretasks/activate`).set('Authorization', `Bearer ${token}`);
+      expect(res.body.activated).toBe(true);
+      res = await request().post(`/admin/users/${user.id}/futuretasks/activate`).set('Authorization', `Bearer ${token}`);
+      expect(res.body).toEqual({ error: false, activated: false, futuretasks: [] });
+      expect(await knex('taskusers').where({ user_id: user.id })).toHaveLength(2);
+      expect(await knex('adminlogs').where({ admin_id: admin.id, action: 'futuretasks_activate' })).toHaveLength(3);
     });
   });
 });

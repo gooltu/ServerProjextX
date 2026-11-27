@@ -7,6 +7,7 @@ let jwt = require('jsonwebtoken');
 let config = require('../utils/config');
 let { BOMB_TASK_MIN, BOMB_TASK_MAX } = require('../utils/taskConstants');
 let adminResetUser = require('../utils/adminResetUser');
+let { popFutureTask } = require('../utils/futureTasks');
 
 let admin = module.exports;
 
@@ -295,6 +296,102 @@ admin.appendFutureTasks = async function (req, res, next) {
 admin.replaceFutureTasks = async function (req, res, next) {
   try {
     return await handleQueueWrite(req, res, 'futuretasks_replace', (current, entries) => entries);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ---- Game control for E2E test accounts ------------------------------------
+// Setting jewel counts and starting a queued task on demand would be cheating on a real
+// account, so both only work on phones matching ADMIN_GAME_CONTROL_PHONES (default: the
+// 90000000NN E2E pool, stored with country code 91). Both write an adminlogs row.
+const GAME_CONTROL_PHONES = new RegExp(process.env.ADMIN_GAME_CONTROL_PHONES || '^9190000000\\d\\d$');
+const MAX_JEWEL_COUNT = 100000;
+
+async function gameControlUser(req, res) {
+  let userId = parseUserId(req);
+  if (!userId) {
+    badRequest(res, 'Invalid user id');
+    return null;
+  }
+  let user = await knex('jcusers').where({ id: userId }).first('id', 'phone');
+  if (!user) {
+    res.status(404).json({ error: true, message: 'User not found' });
+    return null;
+  }
+  if (!GAME_CONTROL_PHONES.test(String(user.phone))) {
+    res.status(403).json({ error: true, message: 'Game control is only allowed on test accounts' });
+    return null;
+  }
+  return user;
+}
+
+// PUT /admin/users/:id/jewels { jewels: [{ jeweltype_id, count }] }: sets each listed jewel
+// type's count (total_count never goes below it). Types not listed are left alone.
+admin.setJewels = async function (req, res, next) {
+  try {
+    let list = req.body.jewels;
+    if (!Array.isArray(list) || list.length === 0)
+      return badRequest(res, 'jewels must be a non-empty array');
+    for (let i = 0; i < list.length; i++) {
+      let e = list[i] || {};
+      if (!Number.isInteger(e.jeweltype_id) || e.jeweltype_id < 0)
+        return badRequest(res, `jewels[${i}].jeweltype_id must be a non-negative integer`);
+      if (!Number.isInteger(e.count) || e.count < 0 || e.count > MAX_JEWEL_COUNT)
+        return badRequest(res, `jewels[${i}].count must be an integer from 0 to ${MAX_JEWEL_COUNT}`);
+    }
+    let ids = [...new Set(list.map(e => e.jeweltype_id))];
+    if (ids.length !== list.length)
+      return badRequest(res, 'Each jeweltype_id may appear only once');
+    let known = await knex('jeweltype').whereIn('id', ids).pluck('id');
+    let unknown = ids.filter(id => !known.includes(id));
+    if (unknown.length > 0)
+      return badRequest(res, `Unknown jeweltype_id: ${unknown.join(', ')}`);
+
+    let user = await gameControlUser(req, res);
+    if (!user) return;
+
+    let jewels = await knex.transaction(async trx => {
+      let before = await trx('jewels').where({ user_id: user.id }).whereIn('jeweltype_id', ids).forUpdate()
+        .select('jeweltype_id', 'count', 'total_count');
+      for (let e of list) {
+        let row = before.find(b => b.jeweltype_id === e.jeweltype_id);
+        if (row)
+          await trx('jewels').where({ user_id: user.id, jeweltype_id: e.jeweltype_id })
+            .update({ count: e.count, total_count: Math.max(row.total_count, e.count) });
+        else
+          await trx('jewels').insert({ user_id: user.id, jeweltype_id: e.jeweltype_id, count: e.count, total_count: e.count });
+      }
+      await trx('adminlogs').insert({
+        admin_id: req.user.id,
+        action: 'jewels_set',
+        target_user_id: user.id,
+        payload: JSON.stringify({ before, after: list })
+      });
+      return trx('jewels').where({ user_id: user.id }).orderBy('jeweltype_id').select('jeweltype_id', 'count', 'total_count');
+    });
+    return res.json({ error: false, jewels });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// POST /admin/users/:id/futuretasks/activate: turns the next queued entry into a current task
+// now, instead of waiting for the player's next task completion.
+admin.activateFutureTask = async function (req, res, next) {
+  try {
+    let user = await gameControlUser(req, res);
+    if (!user) return;
+
+    let activated = await popFutureTask(user.id);
+    let future = await knex('futuretasks').where({ user_id: user.id }).first('tasks');
+    await knex('adminlogs').insert({
+      admin_id: req.user.id,
+      action: 'futuretasks_activate',
+      target_user_id: user.id,
+      payload: JSON.stringify({ activated })
+    });
+    return res.json({ error: false, activated, futuretasks: future ? future.tasks : [] });
   } catch (err) {
     next(err);
   }

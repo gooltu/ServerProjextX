@@ -6,6 +6,7 @@ let Promise = require('bluebird');
 let wn = require('weeknumber');
 
 let { BOMB_TASK_MIN, BOMB_TASK_MAX, DEFAULT_BOMB_MINUTES } = require('../utils/taskConstants');
+let { popFutureTask } = require('../utils/futureTasks');
 
 let { LEVEL_MAX: level_max } = require('../utils/levelConstants');
 //let level_max = [55, 289, 346, 313, 241, 220, 290, 410, 491, 481, 611, 567, 612, 726, 827, 843, 783, 723, 741, 842, 956, 999, 955, 885, 877, 959, 1079, 1147, 1124, 1053, 1053, 1124, 1147, 1079, 959, 877, 885, 955, 999, 956, 842, 741, 723, 783, 843, 827, 726, 612, 567, 611];
@@ -385,41 +386,6 @@ tasksgame.checkTaskCompletion = function (req, res, next) {
 };
 
 
-
-
-// Admin-queued tasks (futuretasks, see controllers/admin.js) take priority over the random
-// generator. The row lock keeps two concurrent calls from popping the same entry. Resolves
-// true if an entry was turned into a taskusers row, false if the queue was empty.
-function popFutureTask(user_id) {
-
-  return knex.transaction(trx => {
-
-    return trx('futuretasks').where({ user_id }).forUpdate().first('id', 'tasks')
-      .then(row => {
-
-        if (!row || row.tasks.length === 0)
-          return false;
-
-        let [entry, ...rest] = row.tasks;
-        let taskuser;
-
-        if (entry.is_bomb) {
-          let bombtime = new Date();
-          bombtime.setTime(bombtime.getTime() + (entry.bomb_minutes || DEFAULT_BOMB_MINUTES) * 60 * 1000);
-          taskuser = { user_id, task_id: entry.task_id, is_bomb: 1, bomb_status: 0, completed_at: bombtime };
-        } else {
-          taskuser = { user_id, task_id: entry.task_id, is_bomb: 0, bomb_status: -1 };
-        }
-
-        return trx('futuretasks').where({ id: row.id }).update({ tasks: JSON.stringify(rest) })
-          .then(() => trx('taskusers').insert(taskuser))
-          .then(() => true);
-
-      });
-
-  });
-
-}
 
 
 function insertGeneratedTask(req, next) {
