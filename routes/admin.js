@@ -44,6 +44,8 @@ router.get('/users/suspicious', adminAuth, controller.admin.getSuspiciousUsers);
 router.get('/users/search', adminAuth, controller.admin.searchUsers);
 router.get('/users/names', adminAuth, controller.admin.getUserNames);
 router.get('/users/:id', adminAuth, controller.admin.getUser);
+router.get('/users/:id/reset', adminAuth, controller.admin.getUserReset);
+router.post('/users/:id/reset', adminAuth, controller.admin.resetUser);
 
 router.post('/users/:id/futuretasks', adminAuth, controller.admin.appendFutureTasks);
 router.put('/users/:id/futuretasks', adminAuth, controller.admin.replaceFutureTasks);

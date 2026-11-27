@@ -6,6 +6,7 @@ let jwt = require('jsonwebtoken');
 
 let config = require('../utils/config');
 let { BOMB_TASK_MIN, BOMB_TASK_MAX } = require('../utils/taskConstants');
+let adminResetUser = require('../utils/adminResetUser');
 
 let admin = module.exports;
 
@@ -335,6 +336,42 @@ admin.getUserNames = async function (req, res, next) {
     let users = await knex('jcusers').whereIn('id', ids).select('id', 'name', 'phone');
     return res.json({ error: false, users });
   } catch (err) {
+    next(err);
+  }
+};
+
+
+// Full reset (utils/adminResetUser.js). GET shows what's there; POST wipes it. The POST body
+// must repeat the user id as `confirm`, so a stray request can't reset the wrong account.
+admin.getUserReset = async function (req, res, next) {
+  try {
+    let userId = parseUserId(req);
+    if (!userId)
+      return badRequest(res, 'Invalid user id');
+    let preview = await adminResetUser.previewReset(userId);
+    return res.json({ error: false, ...preview });
+  } catch (err) {
+    if (err.status === 404)
+      return res.status(404).json({ error: true, message: err.message });
+    next(err);
+  }
+};
+
+admin.resetUser = async function (req, res, next) {
+  try {
+    let userId = parseUserId(req);
+    if (!userId)
+      return badRequest(res, 'Invalid user id');
+    if (req.body.confirm !== userId)
+      return badRequest(res, 'confirm must equal the user id');
+    if (req.body.signOut !== undefined && typeof req.body.signOut !== 'boolean')
+      return badRequest(res, 'signOut must be a boolean');
+
+    let result = await adminResetUser.resetUser(userId, { adminId: req.user.id, signOut: req.body.signOut });
+    return res.json({ error: false, ...result });
+  } catch (err) {
+    if ([403, 404, 502].includes(err.status))
+      return res.status(err.status).json({ error: true, message: err.message });
     next(err);
   }
 };

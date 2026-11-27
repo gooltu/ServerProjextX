@@ -105,4 +105,12 @@ Deletion is **request-based**. Self-serve deletion is deliberately not offered, 
    - Then `utils/deleteUser.js` deletes every per-user table in one transaction: the `USER_ID_TABLES` list, `market` rows as seller or buyer, `invite` rows naming the phone, and `jcusers.reference` pointers, which are nulled. The `jcusers` row is deleted last.
    - **Add any new per-user table to `USER_ID_TABLES`.**
 
+## Full reset (admin)
+
+`GET /admin/users/:id/reset` shows what both databases hold for a user. `POST /admin/users/:id/reset` with `{ confirm: <id>, signOut?: bool }` puts the account back to a new signup's state but keeps the id, phone and JID (`utils/adminResetUser.js`, admin console **Reset** tab).
+- **Order:** it calls MongooseIM `account.removeUser` first, and any error aborts with nothing changed. With HTTP auth the account survives this, so it only wipes the chat data. Then one game-DB transaction clears `USER_ID_TABLES` and `market` and reseeds with `initializeGame.seedInitialGame`, the same rows registration creates. It also resets the profile fields to registration defaults and writes an `adminlogs` `user_reset` row holding the before-snapshot. Last, it kicks the user's live chat sessions.
+- **signOut** rotates `scode`, which invalidates the app's refresh token and the chat password.
+- **User 1** (Team JewelChat) can't be reset.
+- **remove_user callback:** MongooseIM posts its body without a form Content-Type, so `routes/mongooseim.js` reads it as raw text.
+
 Public legal pages are `GET /privacy`, `/terms` and `/legal.css` (`public/`). The policy text is a draft and needs legal review.
