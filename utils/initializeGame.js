@@ -2,331 +2,50 @@
 
 let knex = require('../db/knex');
 
+// What a newly verified player starts with. Used by registration (verifyCode, via the default
+// export) and by the admin full reset (utils/adminResetUser.js, via seedInitialGame).
 
+const STARTING_JEWELS = { 0: 1, 1: 500, 3: 5, 6: 4, 9: 3 }; // jeweltype_id -> count; 0..17 all get a row
+const JEWEL_TYPE_COUNT = 18;
+const FACTORY_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+// Achievements 1, 3, 6, 9, 12 and 15 are deliberately not handed out at the start.
+const ACHIEVEMENT_IDS = [2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
+const TASK_IDS = [1, 2, 3, 4, 5];
+
+/**
+ * Inserts the starting game rows for a user who has none, and marks them initialized.
+ * Callers that are resetting a user must clear the old rows first.
+ */
+async function seedInitialGame(trx, userId) {
+  await trx('factoryuser').insert(FACTORY_IDS.map(factory_id => ({ factory_id, user_id: userId })));
+  await trx('scores').insert({ user_id: userId });
+  await trx('wallet').insert({ user_id: userId });
+
+  let jewels = [];
+  for (let id = 0; id < JEWEL_TYPE_COUNT; id++) {
+    let count = STARTING_JEWELS[id] || 0;
+    jewels.push({ user_id: userId, jeweltype_id: id, count, total_count: count });
+  }
+  await trx('jewels').insert(jewels);
+
+  await trx('achievementusers').insert(ACHIEVEMENT_IDS.map(achievement_id => ({ user_id: userId, achievement_id })));
+  await trx('taskusers').insert(TASK_IDS.map(task_id => ({ user_id: userId, task_id })));
+  await trx('jcusers').where({ id: userId }).update({ initialized: true });
+}
+
+// Fire-and-forget, as registration has always called it.
 module.exports = function (userid) {
 
   console.log('GAME INITIALIZATION');
-  //factory 
-  knex.transaction(trx => {
-
-    knex('factoryuser').insert([{ factory_id: 1, user_id: userid },
-    { factory_id: 2, user_id: userid },
-    { factory_id: 3, user_id: userid },
-    { factory_id: 4, user_id: userid },
-    { factory_id: 5, user_id: userid },
-    { factory_id: 6, user_id: userid },
-    { factory_id: 7, user_id: userid },
-    { factory_id: 8, user_id: userid },
-    { factory_id: 9, user_id: userid },
-    { factory_id: 10, user_id: userid }]
-    ).transacting(trx)
-      .then(() => {
-        return knex('scores').insert({
-          user_id: userid
-        }).transacting(trx);
-      })
-      .then(() => {
-        return knex('wallet').insert({
-          user_id: userid
-        }).transacting(trx);
-      })
-      .then(() => {
-        return knex('jewels')
-          .insert([{
-            user_id: userid,
-            jeweltype_id: 0,
-            count: 1,
-            total_count: 1
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 1,
-            count: 500,
-            total_count: 500
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 2,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 3,
-            count: 5,
-            total_count: 5
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 4,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 5,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 6,
-            count: 4,
-            total_count: 4
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 7,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 8,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 9,
-            count: 3,
-            total_count: 3
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 10,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 11,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 12,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 13,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 14,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 15,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 16,
-            count: 0,
-            total_count: 0
-          },
-          {
-            user_id: userid,
-            jeweltype_id: 17,
-            count: 0,
-            total_count: 0
-          }]
-          ).transacting(trx);
-      })
-      .then(() => {
-        return knex('achievementusers').insert([
-          // {
-          //   user_id: userid,
-          //   achievement_id: 1                          
-          // },
-          {
-            user_id: userid,
-            achievement_id: 2
-          },
-          // {
-          //   user_id: userid,
-          //   achievement_id: 3                         
-          // },
-          {
-            user_id: userid,
-            achievement_id: 4
-          },
-          {
-            user_id: userid,
-            achievement_id: 5
-          },
-          // {
-          //   user_id: userid,
-          //   achievement_id: 6                          
-          // },
-          {
-            user_id: userid,
-            achievement_id: 7
-          },
-          {
-            user_id: userid,
-            achievement_id: 8
-          },
-          // {
-          //   user_id: userid,
-          //   achievement_id: 9                          
-          // },
-          {
-            user_id: userid,
-            achievement_id: 10
-          },
-          {
-            user_id: userid,
-            achievement_id: 11
-          },
-          // {
-          //   user_id: userid,
-          //   achievement_id: 12                          
-          // },
-          {
-            user_id: userid,
-            achievement_id: 13
-          },
-          {
-            user_id: userid,
-            achievement_id: 14
-          },
-          // {
-          //   user_id: userid,
-          //   achievement_id: 15                          
-          // },
-          {
-            user_id: userid,
-            achievement_id: 16
-          },
-          {
-            user_id: userid,
-            achievement_id: 17
-          },
-          {
-            user_id: userid,
-            achievement_id: 18
-          },
-          {
-            user_id: userid,
-            achievement_id: 19
-          },
-          {
-            user_id: userid,
-            achievement_id: 20
-          },
-          {
-            user_id: userid,
-            achievement_id: 21
-          },
-          {
-            user_id: userid,
-            achievement_id: 22
-          },
-          {
-            user_id: userid,
-            achievement_id: 23
-          },
-          {
-            user_id: userid,
-            achievement_id: 24
-          },
-          {
-            user_id: userid,
-            achievement_id: 25
-          },
-          {
-            user_id: userid,
-            achievement_id: 26
-          },
-          {
-            user_id: userid,
-            achievement_id: 27
-          },
-          {
-            user_id: userid,
-            achievement_id: 28
-          },
-          {
-            user_id: userid,
-            achievement_id: 29
-          },
-          {
-            user_id: userid,
-            achievement_id: 30
-          },
-          {
-            user_id: userid,
-            achievement_id: 31
-          },
-          {
-            user_id: userid,
-            achievement_id: 32
-          }]
-
-        ).transacting(trx);
-      })
-      .then(() => {
-        return knex('taskusers').insert([{
-          user_id: userid,
-          task_id: 1
-        },
-        {
-          user_id: userid,
-          task_id: 2
-        },
-        {
-          user_id: userid,
-          task_id: 3
-        },
-        {
-          user_id: userid,
-          task_id: 4
-        },
-        {
-          user_id: userid,
-          task_id: 5
-        }
-          // ,
-          // {
-          //   user_id: userid,
-          //   task_id: 6                          
-          // },
-          // {
-          //   user_id: userid,
-          //   task_id: 7                          
-          // },
-          // {
-          //   user_id: userid,
-          //   task_id: 8                          
-          // }
-        ]
-
-        ).transacting(trx);
-      })
-      .then(() => {
-        return knex('jcusers').where({ id: userid }).update({ initialized: true }).transacting(trx);
-      })
-      .then(trx.commit)
-      .catch(trx.rollback);
-
-  })
-    .then(values => {
+  knex.transaction(trx => seedInitialGame(trx, userid))
+    .then(() => {
       console.log('GAME INITIALIZATION SUCCESSFUL')
     })
     .catch(err => {
-
       console.log(err);
-
     });
 
 };
+
+module.exports.seedInitialGame = seedInitialGame;
+module.exports.STARTING_JEWELS = STARTING_JEWELS;
