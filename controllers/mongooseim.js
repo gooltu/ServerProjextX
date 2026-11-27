@@ -141,7 +141,12 @@ mongooseim.get_password = function (req, res, next) {
 // itself is deleted afterwards by utils/deleteUser.js, not here.
 mongooseim.remove_user = function (req, res, next) {
 
-	const user = (req.body && req.body.user) || req.query.user;
+	let body = req.body;
+	if (typeof body === 'string')
+		body = Object.fromEntries(new URLSearchParams(body));
+	const user = (body && body.user) || req.query.user;
+	if (!user)
+		return res.status(400).set('Content-Length', '0').end();
 
 	knex('jcusers').where({ id: user }).first('id')
 		.then((row) => {
