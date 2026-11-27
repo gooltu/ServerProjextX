@@ -135,6 +135,71 @@ describe('admin full reset', () => {
     expect(mongooseAdmin.removeUser).not.toHaveBeenCalled();
   });
 
+  test('clears market listings on either side but leaves other users\' listings', async () => {
+    const { token } = await authedAdmin();
+    const user = await createTestUser({ phone: 919555000007 });
+    const other = await createTestUser({ phone: 919555000008 });
+    await knex('market').insert([
+      { seller_user_id: user.id, jeweltype_id: 1, count: 5 },
+      { seller_user_id: other.id, jeweltype_id: 1, count: 2, buyer_user_id: user.id },
+      { seller_user_id: other.id, jeweltype_id: 1, count: 3 }
+    ]);
+
+    const res = await request().post(`/admin/users/${user.id}/reset`)
+      .set('Authorization', `Bearer ${token}`).send({ confirm: user.id });
+
+    expect(res.status).toBe(200);
+    const left = await knex('market');
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatchObject({ seller_user_id: other.id, buyer_user_id: null, count: 3 });
+  });
+
+  test('a failed session kick still reports success, with the kick error', async () => {
+    const { token } = await authedAdmin();
+    const user = await createTestUser({ phone: 919555000009, name: 'Played' });
+    mongooseAdmin.kickUser.mockRejectedValueOnce(new Error('MongooseIM admin API unreachable'));
+
+    const res = await request().post(`/admin/users/${user.id}/reset`)
+      .set('Authorization', `Bearer ${token}`).send({ confirm: user.id });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ sessionsKicked: 0, kickError: 'MongooseIM admin API unreachable' });
+    expect((await knex('jcusers').where({ id: user.id }).first()).name).toBe('defaultJCUname');
+  });
+
+  test('GET still answers when MongooseIM is unreachable, with the chat error', async () => {
+    const { token } = await authedAdmin();
+    const user = await createTestUser({ phone: 919555000011 });
+    mongooseAdmin.getUserOverview.mockRejectedValueOnce(new Error('no running instances'));
+
+    const res = await request().get(`/admin/users/${user.id}/reset`).set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.chat).toEqual({ error: 'no running instances' });
+    expect(res.body.protected).toBe(false);
+  });
+
+  test('404 for an unknown user, 400 for a bad id', async () => {
+    const { token } = await authedAdmin();
+    const auth = ['Authorization', `Bearer ${token}`];
+
+    expect((await request().get('/admin/users/999999/reset').set(...auth)).status).toBe(404);
+    expect((await request().post('/admin/users/999999/reset').set(...auth).send({ confirm: 999999 })).status).toBe(404);
+    expect((await request().get('/admin/users/abc/reset').set(...auth)).status).toBe(400);
+    expect(mongooseAdmin.removeUser).not.toHaveBeenCalled();
+  });
+
+  test('rejects a non-boolean signOut', async () => {
+    const { token } = await authedAdmin();
+    const user = await createTestUser({ phone: 919555000012 });
+
+    const res = await request().post(`/admin/users/${user.id}/reset`)
+      .set('Authorization', `Bearer ${token}`).send({ confirm: user.id, signOut: 'yes' });
+
+    expect(res.status).toBe(400);
+    expect(mongooseAdmin.removeUser).not.toHaveBeenCalled();
+  });
+
   test('needs an admin token', async () => {
     const res = await request().post('/admin/users/5/reset').send({ confirm: 5 });
     expect(res.status).toBe(401);
@@ -150,6 +215,13 @@ describe('POST /mongooseim/remove_user (MongooseIM HTTP-auth callback)', () => {
     const res = await request().post('/mongooseim/remove_user')
       .set('Content-Type', type).send(`user=${user.id}&server=jewelchat.net&pass=`);
     expect(res.status).toBe(204);
+  });
+
+  test('also takes the user from the query string', async () => {
+    const user = await createTestUser({ phone: 919555000013 });
+    const res = await request().post(`/mongooseim/remove_user?user=${user.id}&server=jewelchat.net`);
+    expect(res.status).toBe(204);
+    expect(res.headers['content-length']).toBe('0');
   });
 
   test('404 for an unknown user, 400 with no user', async () => {
