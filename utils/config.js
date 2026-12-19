@@ -44,3 +44,13 @@ config.mongooseAdminPassword = process.env.MIM_ADMIN_PASSWORD || (config.env ===
 
 // XMPP domain users are registered under (JIDs are <jcusers.id>@<domain>).
 config.xmppDomain = process.env.XMPP_DOMAIN || 'jewelchat.net';
+
+// Google Play Billing (utils/googlePlay.js, utils/playPurchases.js). The service account
+// falls back to the Firebase one, which then needs access granted in Play Console
+// (View financial data + Manage orders). Unset package name or credentials = /iap/google/verify
+// answers 503. PLAY_RTDN_SECRET is the path segment of the Pub/Sub push endpoint
+// (/play/rtdn/<secret>); no production fallback, so unset means that route 404s.
+config.playPackageName = process.env.PLAY_PACKAGE_NAME || null;
+config.playClientEmail = process.env.PLAY_SA_CLIENT_EMAIL || process.env.client_email || null;
+config.playPrivateKey = process.env.PLAY_SA_PRIVATE_KEY || process.env.private_key || null;
+config.playRtdnSecret = process.env.PLAY_RTDN_SECRET || (config.env === 'production' ? null : 'dev-rtdn-secret');

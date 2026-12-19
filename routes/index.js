@@ -74,6 +74,12 @@ router.get('/listAllGifts', passport.authenticate('jwt'), controller.wallet.list
 router.get('/listAllGiftsUser', passport.authenticate('jwt'), controller.wallet.listAllGiftsUser);
 router.get('/updateGiftStatus', passport.authenticate('jwt'), controller.wallet.updateGiftStatus);
 
+// Google Play Billing (controllers/iap.js). Bombs bought here are spent by /sendBomb. The RTDN webhook is called by Pub/Sub, authenticated
+// by the secret path segment only.
+router.get('/iap/products', passport.authenticate('jwt'), controller.iap.getProducts);
+router.post('/iap/google/verify', passport.authenticate('jwt'), controller.iap.verifyGooglePurchase);
+router.post('/play/rtdn/:secret', controller.iap.rtdn);
+
 // S3 presigned URL uploads/downloads
 router.post('/getUploadUrl', passport.authenticate('jwt'), controller.uploads.getUploadUrl);
 router.post('/getDownloadUrl', passport.authenticate('jwt'), controller.uploads.getDownloadUrl);
@@ -98,6 +104,7 @@ router.post('/checkGiftTaskCompletion', passport.authenticate('jwt'), controller
 router.post('/getTasks', passport.authenticate('jwt'), controller.tasksgame.getTasks);
 router.post('/getTaskElements', passport.authenticate('jwt'), controller.tasksgame.getTaskElements)
 router.post('/explodeBomb', passport.authenticate('jwt'), controller.tasksgame.explodeBomb)
+router.post('/sendBomb', passport.authenticate('jwt'), controller.tasksgame.sendBomb);
 router.post('/redeemTask', passport.authenticate('jwt'), controller.tasksgame.redeemTask);
 router.post('/checkTaskCompletion', passport.authenticate('jwt'), controller.tasksgame.checkTaskCompletion);
 router.get('/getNewTaskOnTaskCompletion', passport.authenticate('jwt'), controller.tasksgame.getNewTaskOnTaskCompletion);
