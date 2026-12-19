@@ -18,6 +18,7 @@ const USER_ID_TABLES = [
 	'pointlog',
 	'allgifts',
 	'futuretasks',
+	'iap_purchases',
 	'achievementusers',
 	'invite'
 ];
@@ -49,6 +50,9 @@ module.exports = async function deleteUser(userId, trxArg) {
 		// Phone-keyed references held on *other* users' rows.
 		await trx('invite').where({ invitee: user.phone }).del();
 		await trx('jcusers').where({ reference: user.phone }).update({ reference: null });
+
+		// Bombs this user sent stay on the targets' task lists, without the sender.
+		await trx('taskusers').where({ sent_by: userId }).update({ sent_by: null });
 
 		// adminlogs.target_user_id is ON DELETE SET NULL (migration 20261125120000).
 		await trx('jcusers').where({ id: userId }).del();
