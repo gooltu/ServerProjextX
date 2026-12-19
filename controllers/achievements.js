@@ -44,31 +44,25 @@ achievements.getUsersAchievement = function (req, res, next) {
 
 function complete_achievement(diamonds, level, achievement, a_id, user_id, req, res, next) {
 
-  knex.transaction(trx => {
+  knex.transaction(async trx => {
 
-    let p = []; let q;
+    // Compare-and-set on the level this request checked progress against: MySQL row-locks the
+    // update, so of two concurrent redeems only one still sees `level` and bumps it; the other
+    // updates 0 rows and is rejected before anything is credited.
+    const bumped = await trx('achievementusers').where({ id: a_id, level }).increment('level', 5);
+    if (bumped === 0) {
+      const err = new Error('Achievement already redeemed');
+      err.status = 409;
+      throw err;
+    }
 
-    q = knex('jewels').where({ user_id, jeweltype_id: 0 }).increment('count', diamonds).increment('total_count', diamonds).transacting(trx)
-    p.push(q);
+    await trx('jewels').where({ user_id, jeweltype_id: 0 }).increment('count', diamonds).increment('total_count', diamonds);
 
-    q = knex('achievementusers').where({ id: a_id }).increment('level', 5).transacting(trx);
-    p.push(q);
-
-    q = knex('diamondlog').insert({ user_id, count: diamonds, logtext: 'Achievement ' + achievement + ' , Achievement User ID ' + a_id + ' for level ' + level }).transacting(trx);
-
-    p.push(q)
-
-
-    Promise.all(p)
-      .then(trx.commit)
-      .catch(trx.rollback)
+    await trx('diamondlog').insert({ user_id, count: diamonds, logtext: 'Achievement ' + achievement + ' , Achievement User ID ' + a_id + ' for level ' + level });
 
   })
-    .catch(err => {
-      console.log(err);
-    });
-
-  return res.json({ error: false, percent: 100 });
+    .then(() => res.json({ error: false, percent: 100 }))
+    .catch(next);
 
 }
 
