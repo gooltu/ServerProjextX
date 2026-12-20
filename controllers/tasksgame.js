@@ -22,7 +22,7 @@ tasksgame.getTasks = function (req, res, next) {
     .join('tasks', 'taskusers.task_id', '=', 'tasks.id')
     .orderBy('taskusers.id', 'desc')
     .limit(5)
-    .select('taskusers.id as id', 'tasks.id as task_id', 'taskusers.is_bomb as is_bomb', 'tasks.coins as coins', 'tasks.points as points', 'taskusers.done as done', 'taskusers.created_at as created_at', 'taskusers.completed_at as completed_at', 'taskusers.sent_by as sent_by')
+    .select('taskusers.id as id', 'tasks.id as task_id', 'taskusers.is_bomb as is_bomb', 'tasks.coins as coins', 'tasks.points as points', 'taskusers.done as done', 'taskusers.created_at as created_at', 'taskusers.completed_at as completed_at')
     .then(tasks => {
       return res.json({ error: false, tasks });
     })
@@ -518,63 +518,5 @@ tasksgame.getNewTaskOnTaskCompletion = function (req, res, next) {
     })
 
 
-
-};
-
-// A player can have at most this many live bombs at once (getTasks only shows 5 tasks), and
-// each sender at most one live bomb on a given player.
-const MAX_ACTIVE_BOMBS_PER_TARGET = 3;
-const TEAM_USER_ID = 1;
-
-// POST /sendBomb { target_user_id } - spends one bought bomb (scores.bombs, from Google Play,
-// controllers/iap.js) and plants it on another player's task list. The target defuses or
-// explodes it through the normal redeemTask / explodeBomb flow.
-tasksgame.sendBomb = async function (req, res, next) {
-
-  let senderId = req.user.id;
-  let targetId = Number(req.body && req.body.target_user_id);
-
-  if (!Number.isInteger(targetId) || targetId <= 0)
-    return res.status(400).json({ error: true, message: 'target_user_id must be a positive integer' });
-  if (targetId === senderId)
-    return res.status(400).json({ error: true, message: 'You cannot send a bomb to yourself' });
-  if (targetId === TEAM_USER_ID)
-    return res.status(400).json({ error: true, message: 'You cannot send a bomb to this user' });
-
-  try {
-    let bombs = await knex.transaction(async trx => {
-
-      // Lock the target first so concurrent senders queue up behind the cap checks.
-      let target = await trx('jcusers').where({ id: targetId }).forUpdate().first('id', 'initialized');
-      if (!target || !target.initialized)
-        throw Object.assign(new Error('Player not found'), { status: 404 });
-
-      let active = await trx('taskusers')
-        .where({ user_id: targetId, done: false, bomb_status: 0 })
-        .where('is_bomb', '>', 0)
-        .select('sent_by');
-      if (active.length >= MAX_ACTIVE_BOMBS_PER_TARGET)
-        throw Object.assign(new Error('This player already has too many bombs'), { status: 409 });
-      if (active.some(t => t.sent_by === senderId))
-        throw Object.assign(new Error('You already have a bomb on this player'), { status: 409 });
-
-      let n = await trx('scores').where({ user_id: senderId }).where('bombs', '>', 0).decrement('bombs', 1);
-      if (!n)
-        throw Object.assign(new Error('No bombs left'), { status: 400 });
-
-      let fuse = new Date(Date.now() + DEFAULT_BOMB_MINUTES * 60 * 1000);
-      let task_id = Math.floor(Math.random() * (BOMB_TASK_MAX - BOMB_TASK_MIN + 1)) + BOMB_TASK_MIN;
-      await trx('taskusers').insert({ user_id: targetId, task_id, is_bomb: 1, bomb_status: 0, completed_at: fuse, sent_by: senderId });
-
-      let s = await trx('scores').where({ user_id: senderId }).first('bombs');
-      return s.bombs;
-    });
-
-    return res.json({ error: false, bombs });
-  } catch (err) {
-    if (err.status)
-      return res.status(err.status).json({ error: true, message: err.message });
-    return next(err);
-  }
 
 };

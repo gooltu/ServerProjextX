@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start": "node ./bin/www",
-    "test": "TZ=UTC NODE_ENV=test jest --runInBand",
+    "test": "NODE_ENV=test jest --runInBand",
     "test:db:up": "docker-compose -f docker-compose.test.yml up -d",
     "test:db:down": "docker-compose -f docker-compose.test.yml down -v"
   },
@@ -20,7 +20,6 @@
     "express-rate-limit": "8.7.1",
     "express-session": "1.17.1",
     "firebase-admin": "11.1.0",
-    "google-auth-library": "8.9.0",
     "google-libphonenumber": "3.2.25",
     "jsonwebtoken": "8.5.1",
     "knex": "0.95.11",
