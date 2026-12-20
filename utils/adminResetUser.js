@@ -48,7 +48,7 @@ async function gameSnapshot(userId, db = knex) {
 	counts.market_buyer = Number(bought.n);
 
 	let [scores, wallet, jewels] = await Promise.all([
-		db('scores').where({ user_id: userId }).first('level', 'points', 'total_points', 'max_level_points', 'storesize', 'bombs'),
+		db('scores').where({ user_id: userId }).first('level', 'points', 'total_points', 'max_level_points', 'storesize'),
 		db('wallet').where({ user_id: userId }).first('money'),
 		db('jewels').where({ 'jewels.user_id': userId }).where('jewels.count', '>', 0)
 			.join('jeweltype', 'jewels.jeweltype_id', '=', 'jeweltype.id')

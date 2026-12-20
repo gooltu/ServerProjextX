@@ -27,8 +27,7 @@ const MUTABLE_TABLES = [
   'market',
   'wallet',
   'walletlog',
-  'allgifts',
-  'iap_purchases'
+  'allgifts'
 ];
 
 async function truncateAll() {
