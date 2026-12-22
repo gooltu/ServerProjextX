@@ -93,6 +93,20 @@ uploads.getProfilePicUploadUrl = function (req, res, next) {
 
 };
 
+// Removes the caller's own profile pic by overwriting its fixed key with an
+// empty object. That destroys the photo with the PutObject grant the server
+// already has (it has no DeleteObject), and getProfilePicDownloadUrl treats an
+// empty object as "no photo". The next upload simply overwrites it again.
+// Other users' devices keep their cached copy until their hourly cache bucket
+// rolls over.
+uploads.deleteProfilePic = function (req, res, next) {
+
+	s3.putObject({ Bucket: BUCKET, Key: profilePicKey(req.user.id), Body: '', ContentType: 'image/jpeg' }).promise()
+		.then(() => res.json({ error: false }))
+		.catch(err => next(err));
+
+};
+
 // Profile pics are visible to any authenticated user (contacts/leaderboard
 // display them), so unlike getDownloadUrl there is no ownership check —
 // any logged-in user can request any user's profile pic URL.
@@ -106,9 +120,21 @@ uploads.getProfilePicDownloadUrl = function (req, res, next) {
 
 	let key = profilePicKey(userId);
 
-	s3.getSignedUrlPromise('getObject', { Bucket: BUCKET, Key: key, Expires: EXPIRES_SECONDS })
-		.then(downloadUrl => res.json({ error: false, downloadUrl }))
-		.catch(err => next(err));
+	// HEAD first (covered by the GetObject grant): a never-uploaded pic is
+	// missing and a removed one is empty (see deleteProfilePic). Either way,
+	// say so instead of signing a URL that can't load an image.
+	s3.headObject({ Bucket: BUCKET, Key: key }).promise()
+		.then(head => {
+			if (!head.ContentLength) return res.json({ error: true, message: 'No profile picture' });
+			return s3.getSignedUrlPromise('getObject', { Bucket: BUCKET, Key: key, Expires: EXPIRES_SECONDS })
+				.then(downloadUrl => res.json({ error: false, downloadUrl }));
+		})
+		.catch(err => {
+			if (err && (err.code === 'NotFound' || err.statusCode === 404)) {
+				return res.json({ error: true, message: 'No profile picture' });
+			}
+			next(err);
+		});
 
 };
 

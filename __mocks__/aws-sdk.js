@@ -7,12 +7,13 @@
 
 const getSignedUrlPromise = jest.fn().mockResolvedValue('https://mock-s3-url.test/signed');
 const putObject = jest.fn(() => ({ promise: () => Promise.resolve({}) }));
+const headObject = jest.fn(() => ({ promise: () => Promise.resolve({ ContentLength: 1024 }) }));
 const getOpenIdTokenForDeveloperIdentity = jest.fn((params, cb) => {
   cb(null, { IdentityId: 'mock-identity-id', Token: 'mock-token' });
 });
 
 function S3() {
-  return { getSignedUrlPromise, putObject };
+  return { getSignedUrlPromise, putObject, headObject };
 }
 
 function CognitoIdentity() {
@@ -26,5 +27,5 @@ module.exports = {
   },
   S3,
   CognitoIdentity,
-  __mocks: { getSignedUrlPromise, putObject, getOpenIdTokenForDeveloperIdentity }
+  __mocks: { getSignedUrlPromise, putObject, headObject, getOpenIdTokenForDeveloperIdentity }
 };
