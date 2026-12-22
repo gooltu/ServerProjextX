@@ -7,8 +7,28 @@ const EXPIRES_SECONDS = 300;
 const CONTENT_TYPE_RE = /^(image|video|audio)\/[\w.+-]+$/;
 const IMAGE_CONTENT_TYPE_RE = /^image\/[\w.+-]+$/;
 
+// Two fixed keys per user: the full photo (shown when someone opens it) and a
+// small list-size copy (rows, headers, pickers), so lists never download the
+// full photo. Clients that predate the small copy only ever upload the full one.
 function profilePicKey(userId) {
 	return `uploads/${userId}/profile`;
+}
+
+function profileThumbKey(userId) {
+	return `uploads/${userId}/profile_thumb`;
+}
+
+// HEAD a key; a missing key resolves to null instead of rejecting.
+function headOrNull(key) {
+	return s3.headObject({ Bucket: BUCKET, Key: key }).promise()
+		.catch(err => {
+			if (err && (err.code === 'NotFound' || err.statusCode === 404)) return null;
+			throw err;
+		});
+}
+
+function hasContent(head) {
+	return Boolean(head && head.ContentLength);
 }
 
 const GIFT_IMAGE_EXPIRES_SECONDS = 3600;
@@ -69,9 +89,11 @@ uploads.getDownloadUrl = function (req, res, next) {
 
 };
 
-// Profile pic uses a fixed, deterministic key per user (no UUID) — there's
-// only ever one canonical profile pic per user, so the key never needs to
-// be stored anywhere; each new upload simply overwrites the previous one.
+// Profile pic uses fixed, deterministic keys per user (no UUID): there's
+// only ever one canonical photo per user, so the keys never need to be stored
+// anywhere; each new upload simply overwrites the previous one. Also signs a
+// PUT for the small list-size copy; clients upload the full photo first and
+// the small one second (see getProfilePicDownloadUrl's freshness check).
 uploads.getProfilePicUploadUrl = function (req, res, next) {
 
 	let contentType = req.body.contentType;
@@ -81,27 +103,31 @@ uploads.getProfilePicUploadUrl = function (req, res, next) {
 	}
 
 	let key = profilePicKey(req.user.id);
-
-	s3.getSignedUrlPromise('putObject', {
+	let thumbKey = profileThumbKey(req.user.id);
+	let sign = Key => s3.getSignedUrlPromise('putObject', {
 		Bucket: BUCKET,
-		Key: key,
+		Key,
 		ContentType: contentType,
 		Expires: EXPIRES_SECONDS
-	})
-		.then(uploadUrl => res.json({ error: false, uploadUrl, key }))
+	});
+
+	Promise.all([sign(key), sign(thumbKey)])
+		.then(([uploadUrl, thumbUploadUrl]) => res.json({ error: false, uploadUrl, key, thumbUploadUrl, thumbKey }))
 		.catch(err => next(err));
 
 };
 
-// Removes the caller's own profile pic by overwriting its fixed key with an
-// empty object. That destroys the photo with the PutObject grant the server
+// Removes the caller's own profile pic by overwriting both of its keys with
+// empty objects. That destroys the photo with the PutObject grant the server
 // already has (it has no DeleteObject), and getProfilePicDownloadUrl treats an
-// empty object as "no photo". The next upload simply overwrites it again.
-// Other users' devices keep their cached copy until their hourly cache bucket
-// rolls over.
+// empty object as "no photo". The next upload simply overwrites them again.
+// Other users' devices notice at their next check (once a day, or when they
+// open the chat or profile).
 uploads.deleteProfilePic = function (req, res, next) {
 
-	s3.putObject({ Bucket: BUCKET, Key: profilePicKey(req.user.id), Body: '', ContentType: 'image/jpeg' }).promise()
+	let empty = Key => s3.putObject({ Bucket: BUCKET, Key, Body: '', ContentType: 'image/jpeg' }).promise();
+
+	Promise.all([empty(profilePicKey(req.user.id)), empty(profileThumbKey(req.user.id))])
 		.then(() => res.json({ error: false }))
 		.catch(err => next(err));
 
@@ -110,6 +136,14 @@ uploads.deleteProfilePic = function (req, res, next) {
 // Profile pics are visible to any authenticated user (contacts/leaderboard
 // display them), so unlike getDownloadUrl there is no ownership check —
 // any logged-in user can request any user's profile pic URL.
+//
+// `variant: 'thumb'` asks for the small list-size copy. It falls back to the
+// full photo when there is no small copy, or when it is older than the full
+// one (an older client re-uploaded only the full photo). The answer carries
+// `version` (the chosen object's ETag): clients keep their cached file while
+// it matches, so an unchanged photo is never downloaded twice. HEADs are
+// covered by the GetObject grant. No photo (never uploaded: missing; removed:
+// empty) answers `noPicture: true` instead of a URL that can't load.
 uploads.getProfilePicDownloadUrl = function (req, res, next) {
 
 	let userId = req.body.userId !== undefined && req.body.userId !== null ? req.body.userId : req.user.id;
@@ -118,23 +152,27 @@ uploads.getProfilePicDownloadUrl = function (req, res, next) {
 		return next(new Error('Invalid Data: userId must be a positive integer'));
 	}
 
-	let key = profilePicKey(userId);
+	let wantThumb = req.body.variant === 'thumb';
+	let fullKey = profilePicKey(userId);
+	let thumbKey = profileThumbKey(userId);
 
-	// HEAD first (covered by the GetObject grant): a never-uploaded pic is
-	// missing and a removed one is empty (see deleteProfilePic). Either way,
-	// say so instead of signing a URL that can't load an image.
-	s3.headObject({ Bucket: BUCKET, Key: key }).promise()
-		.then(head => {
-			if (!head.ContentLength) return res.json({ error: true, message: 'No profile picture' });
-			return s3.getSignedUrlPromise('getObject', { Bucket: BUCKET, Key: key, Expires: EXPIRES_SECONDS })
-				.then(downloadUrl => res.json({ error: false, downloadUrl }));
-		})
-		.catch(err => {
-			if (err && (err.code === 'NotFound' || err.statusCode === 404)) {
-				return res.json({ error: true, message: 'No profile picture' });
+	Promise.all([headOrNull(fullKey), wantThumb ? headOrNull(thumbKey) : null])
+		.then(([full, thumb]) => {
+			if (!hasContent(full)) {
+				return res.json({ error: true, noPicture: true, message: 'No profile picture' });
 			}
-			next(err);
-		});
+			let useThumb = hasContent(thumb) && new Date(thumb.LastModified) >= new Date(full.LastModified);
+			let key = useThumb ? thumbKey : fullKey;
+			let head = useThumb ? thumb : full;
+			return s3.getSignedUrlPromise('getObject', { Bucket: BUCKET, Key: key, Expires: EXPIRES_SECONDS })
+				.then(downloadUrl => res.json({
+					error: false,
+					downloadUrl,
+					version: head.ETag,
+					variant: useThumb ? 'thumb' : 'full'
+				}));
+		})
+		.catch(err => next(err));
 
 };
 
