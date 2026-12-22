@@ -6,6 +6,9 @@ const { mintAccessToken } = require('./helpers/auth');
 const { __mocks: s3Mocks } = require('aws-sdk');
 
 const BUCKET = 'jewelchat-uploads-prod';
+// What real S3 answers a HEAD for a missing key when the caller has no s3:ListBucket (this
+// server's role): 403 Forbidden, and aws-sdk v2 gives such an error no message.
+const missingKey = () => Object.assign(new Error(), { message: null, code: 'Forbidden', statusCode: 403 });
 const notFound = () => Object.assign(new Error('NotFound'), { code: 'NotFound', statusCode: 404 });
 
 // headObject answers per key: an object, an Error (rejected), or undefined (404).
@@ -13,7 +16,7 @@ function headByKey(byKey) {
   s3Mocks.headObject.mockImplementation(({ Key }) => ({
     promise: () => {
       const value = byKey[Key];
-      if (value === undefined) return Promise.reject(notFound());
+      if (value === undefined) return Promise.reject(missingKey());
       if (value instanceof Error) return Promise.reject(value);
       return Promise.resolve(value);
     }
@@ -111,6 +114,12 @@ describe('POST /getProfilePicDownloadUrl', () => {
   test('noPicture when none was ever uploaded', async () => {
     headByKey({});
     const res = await authed('/getProfilePicDownloadUrl', {});
+    expect(res.body).toEqual({ error: true, noPicture: true, message: 'No profile picture' });
+  });
+
+  test('a 404 for a missing key (a role with s3:ListBucket) is noPicture too', async () => {
+    headByKey({ 'uploads/42/profile': notFound() });
+    const res = await authed('/getProfilePicDownloadUrl', { userId: 42 });
     expect(res.body).toEqual({ error: true, noPicture: true, message: 'No profile picture' });
   });
 

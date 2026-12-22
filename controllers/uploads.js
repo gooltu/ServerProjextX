@@ -19,10 +19,19 @@ function profileThumbKey(userId) {
 }
 
 // HEAD a key; a missing key resolves to null instead of rejecting.
+//
+// S3 answers a missing key with 403 Forbidden, not 404, unless the caller has
+// s3:ListBucket (so as not to reveal which keys exist). This server's role has
+// only s3:GetObject/s3:PutObject (ChatServerConf infra/iam/roles.tf), so here a
+// 403 means "no such object": GetObject covers every key under uploads/. Treating
+// only 404 as missing made every request for a user with no photo, and every
+// `thumb` request for a photo uploaded without a small copy, answer 500.
+// (aws-sdk v2 HEAD errors carry no body, so err.message is null; match the code.)
 function headOrNull(key) {
 	return s3.headObject({ Bucket: BUCKET, Key: key }).promise()
 		.catch(err => {
 			if (err && (err.code === 'NotFound' || err.statusCode === 404)) return null;
+			if (err && (err.code === 'Forbidden' || err.statusCode === 403)) return null;
 			throw err;
 		});
 }

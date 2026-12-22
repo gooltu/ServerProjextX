@@ -9,9 +9,8 @@ module.exports = {
 	verifyPayload: function( jwt_payload, done){
 
 		
-		console.log('Payload');
-		console.log(jwt_payload);
-
+		// Never log the payload or the token: they identify the user, and the
+		// refresh token and chat password grant sign-in.
 		// Admin tokens are signed with a different secret, so this only matters if the two
 		// secrets were ever misconfigured to match: never let an admin id act as a player id.
 		if (jwt_payload.aud === 'admin')

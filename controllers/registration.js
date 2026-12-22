@@ -172,7 +172,6 @@ registration.verifyCode = function (req, res, next) {
 							if (err)
 								next(err);
 
-							console.log('Refresh Token:' + token);
 							res.json({ error: false, refreshToken: token });
 
 						});
@@ -218,7 +217,6 @@ registration.getAccessToken = function (req, res, next) {
 						if (err)
 							next(err);
 
-						console.log('Access Token:' + token);
 						res.json({ error: false, accessToken: token });
 					});
 
@@ -253,8 +251,6 @@ registration.initialDetails = function (req, res, next) {
 			.then(user => {
 
 				if (user.length > 0) {
-					console.log(user[0].phone);
-					console.log(req.body.reference);
 					if (user[0].phone.toString() === req.body.reference.toString())
 						throw new Error('Referrer mobile number cannot be same as user mobile number.')
 

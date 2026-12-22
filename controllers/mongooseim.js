@@ -51,16 +51,11 @@ mongooseim.check_password = function (req, res, next) {
 
 			if (user.length > 0) {
 
-				console.log('scode:' + user[0].scode)
-
 				jwt.sign({ id: user[0].id, scode: user[0].scode }, config.secret, { noTimestamp: true }, (err, token) => {
 
 					if (err)
 						next(err);
 
-
-					console.log('token:' + token)
-					console.log('pass:' + req.query.pass)
 
 					if (token === req.query.pass)
 						return res.send(true);
@@ -98,8 +93,6 @@ mongooseim.get_password = function (req, res, next) {
 		.then((user) => {
 
 			if (user.length > 0) {
-
-				console.log(user[0].scode)
 
 				jwt.sign({ id: user[0].id, scode: user[0].scode }, config.secret, { noTimestamp: true }, (err, token) => {
 
