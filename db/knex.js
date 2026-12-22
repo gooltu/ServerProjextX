@@ -11,5 +11,5 @@ else if (environment === 'test')
 else
 	config = require('../knexfile_development.js')[environment];
 
-console.log(config);
+// Never log `config`: it holds the database password.
 module.exports = require('knex')(config);
