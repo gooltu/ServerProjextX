@@ -18,6 +18,7 @@ const USER_ID_TABLES = [
 	'pointlog',
 	'allgifts',
 	'futuretasks',
+	'iap_purchases',
 	'achievementusers',
 	'invite'
 ];

@@ -113,4 +113,22 @@ Deletion is **request-based**. Self-serve deletion is deliberately not offered, 
 - **User 1** (Team JewelChat) can't be reset.
 - **remove_user callback:** MongooseIM posts its body without a form Content-Type, so `routes/mongooseim.js` reads it as raw text.
 
+## Google Play Billing (diamonds and coins)
+
+All products are consumables listed in `utils/iapCatalog.js` (`diamond_1`, `diamonds_5/10`, `coins_50/100/500`; `diamonds_1` was deleted in Play Console and can never be reused). The ids must match Play Console and the app's `src/services/purchaseCatalog.ts`; this table decides what is credited. Diamonds credit `jewels` type 0, coins credit type 1. Every purchase is recorded in `iap_purchases`, which is unique on `token_hash` (the SHA-256 of the token).
+- **Verify:** the client sends `{ productId, purchaseToken }` to `POST /iap/google/verify` (JWT). `utils/playPurchases.creditPurchase` then works in this order:
+  - It re-fetches the purchase from the Play Developer API (`utils/googlePlay.js`).
+  - It rejects the purchase if it is pending (202), canceled, belongs to another `obfuscatedExternalAccountId` (403), or is already consumed without a row of ours (409). The last check blocks replays after a reset or deletion.
+  - It credits the grant and writes the row and the `diamondlog`/`coinlog` rows in one transaction.
+  - **Only then does the server consume.** Consuming also acknowledges the purchase. If consume fails, the purchase is still credited, and `scripts/play-reconcile.js` retries the consume.
+  - Repeating verify for the same token is idempotent.
+- **Client contract:** set `obfuscatedAccountId = String(userId)` when launching the purchase. Never consume on the device. Re-send anything Play still holds unconsumed.
+- **RTDN:** a Pub/Sub push subscription calls `POST /play/rtdn/:secret`. `:secret` must equal `PLAY_RTDN_SECRET` (constant-time compare, 404 on mismatch).
+  - A voided notification (refund or chargeback) calls `revokePurchase`, which takes the items back. Balances are clamped at 0, and anything not recovered goes into `revoke_shortfall`.
+  - A PURCHASED notification credits the purchase through its account id.
+  - A transient error returns 500, so Pub/Sub redelivers.
+- **Backstop:** run `node scripts/play-reconcile.js [days]` from cron. It retries unconsumed rows and revokes anything in Play's voided-purchases list.
+- **Config:** `PLAY_PACKAGE_NAME`, plus `PLAY_SA_CLIENT_EMAIL`/`PLAY_SA_PRIVATE_KEY`, which fall back to the Firebase service account. That account needs View financial data and Manage orders in Play Console. Without these, verify returns 503.
+- `iap_purchases` is in `USER_ID_TABLES`, so account deletion and admin reset clear it.
+
 Public legal pages are `GET /privacy`, `/terms` and `/legal.css` (`public/`). The policy text is a draft and needs legal review.
