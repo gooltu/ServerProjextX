@@ -262,40 +262,21 @@ describe('registration / auth flow', () => {
 
   describe('resendVcode', () => {
 
-    const originalKey = config.twoFactorApiKey;
-    afterEach(() => { config.twoFactorApiKey = originalKey; });
-
-    test('resends via the (mocked) SMS provider and returns error:false', async () => {
+    // OTP SMS is disabled until the 2factor.in account is active again.
+    test('returns error:false and sends no SMS, even with a key set', async () => {
+      const originalKey = config.twoFactorApiKey;
       config.twoFactorApiKey = 'test-2factor-key';
-      const user = await createTestUser({ phone: 919000000501, vcode: 'abc123' });
-      const nodeFetchMock = require('node-fetch');
-      nodeFetchMock.mockClear();
-
-      const res = await request().post('/resendVcode').send({ userId: user.id });
-
-      expect(res.body).toEqual({ error: false, request: 'resendVcode' });
-      expect(nodeFetchMock).toHaveBeenCalledTimes(1);
-      const [calledUrl] = nodeFetchMock.mock.calls[0];
-      expect(calledUrl).toBe('https://2factor.in/API/V1/test-2factor-key/SMS/919000000501/abc123/JewelChatRegistrationOTP');
-    });
-
-    test('with no TWOFACTOR_API_KEY, skips the SMS and warns once without a URL', async () => {
-      config.twoFactorApiKey = null;
-      const user = await createTestUser({ phone: 919000000502, vcode: 'abc123' });
-      const nodeFetchMock = require('node-fetch');
-      nodeFetchMock.mockClear();
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-
       try {
+        const user = await createTestUser({ phone: 919000000501, vcode: 'abc123' });
+        const nodeFetchMock = require('node-fetch');
+        nodeFetchMock.mockClear();
+
         const res = await request().post('/resendVcode').send({ userId: user.id });
 
         expect(res.body).toEqual({ error: false, request: 'resendVcode' });
         expect(nodeFetchMock).not.toHaveBeenCalled();
-        expect(warn).toHaveBeenCalledTimes(1);
-        expect(warn.mock.calls[0].join(' ')).toMatch(/TWOFACTOR_API_KEY/);
-        expect(warn.mock.calls[0].join(' ')).not.toMatch(/https?:/);
       } finally {
-        warn.mockRestore();
+        config.twoFactorApiKey = originalKey;
       }
     });
 

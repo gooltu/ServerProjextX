@@ -10,7 +10,7 @@ let initializeGame = require('../utils/initializeGame');
 
 let config = require('../utils/config');
 
-let twoFactorSms = require('../utils/twoFactorSms');
+// let twoFactorSms = require('../utils/twoFactorSms'); // OTP SMS disabled, see resendVcode
 
 let AWS = require('aws-sdk');
 
@@ -329,7 +329,8 @@ registration.resendVcode = function (req, res, next) {
 
 			if (user.length > 0) {
 
-				twoFactorSms.sendOtp(user[0].phone, user[0].vcode);
+				// OTP SMS disabled until the 2factor.in account is active again.
+				// twoFactorSms.sendOtp(user[0].phone, user[0].vcode);
 
 
 				res.json({ error: false, request: 'resendVcode' });
