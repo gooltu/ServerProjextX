@@ -38,7 +38,6 @@ router.post('/verifyCode', requireAppCheck, requireScalar('userId'), controller.
 router.post('/getAccessToken', requireAppCheck, controller.registration.getAccessToken);
 router.post('/initialDetails', passport.authenticate('jwt', { session: false }), requireScalar('reference'), controller.registration.initialDetails);
 router.post('/resendVcode', requireScalar('userId'), controller.registration.resendVcode);
-router.get('/awsToken', passport.authenticate('jwt', { session: false }), controller.registration.awsToken);
 router.post('/updatePushNotificationToken', passport.authenticate('jwt', { session: false }), controller.registration.updatePushNotificationToken);
 
 

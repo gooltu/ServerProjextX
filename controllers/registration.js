@@ -12,16 +12,6 @@ let config = require('../utils/config');
 
 // let twoFactorSms = require('../utils/twoFactorSms'); // OTP SMS disabled, see resendVcode
 
-let { CognitoIdentityClient, GetOpenIdTokenForDeveloperIdentityCommand } = require('@aws-sdk/client-cognito-identity');
-let { staticCredentials } = require('../utils/awsCredentials');
-
-// The identity pool is in ap-south-1, whatever AWS_REGION says. AWS_KEY/AWS_SECRET
-// are the developer-provider keys; without them the SDK's default credential chain
-// is used, as with SDK v2's global AWS.config before.
-let cognitoidentity = new CognitoIdentityClient({
-	region: 'ap-south-1',
-	credentials: staticCredentials(process.env.AWS_KEY, process.env.AWS_SECRET)
-});
 
 let googleLibphonenumber = require("google-libphonenumber");
 
@@ -378,20 +368,5 @@ registration.updatePushNotificationToken = function (req, res, next) {
 
 
 
-registration.awsToken = function (req, res, next) {
 
-	let params = {
-		IdentityPoolId: 'ap-south-1:e04ce17e-0b33-4ada-b6a0-962aa9adfb29',
-		Logins: {
-			'mayukh.projectx.reactnativeapp': req.user.id + ''
-		}
-	};
-
-	cognitoidentity.send(new GetOpenIdTokenForDeveloperIdentityCommand(params))
-		.then(({ $metadata, ...data }) => res.json(data)) // { IdentityId, Token }, as with SDK v2
-		.catch(err => next(err));
-
-
-
-};
 

@@ -57,7 +57,7 @@ answers 400 to an object or array value (GHSA-4jv9-3563-23j3). Add it to any new
 
 **Controllers are domain modules, not classes** — each `controllers/*.js` exports an object of
 route-handler functions and talks directly to `db/knex.js` (no repository/service layer). Domains:
-`registration` (signup/OTP/AWS Cognito token), `contacts` (profile, leaderboard, invites),
+`registration` (signup/OTP), `contacts` (profile, leaderboard, invites),
 `game`/`factory`/`market`/`wallet` (core gameplay economy), `tasksgame`/`tasksgift`/`achievements`
 (quest systems), `mongooseim` (XMPP password-check/push-notification callbacks).
 
@@ -94,7 +94,6 @@ there is no global config. Static keys are passed only when both halves are set
   empty body, and S3 rejects the app's upload. `test/s3.test.js` checks this against the real SDK.
 - `controllers/uploads.js` signs with `@aws-sdk/s3-request-presigner`. A HEAD error has no body, so
   a missing key is matched by `$metadata.httpStatusCode` (403 or 404). v3 names a 403 just `Unknown`.
-- Cognito (`controllers/registration.js`) is always region ap-south-1, with `AWS_KEY`/`AWS_SECRET`.
 - EC2 (`utils/mongooseAdmin.js`) always uses the instance role (`fromInstanceMetadata()`).
 - Tests: `__mocks__/@aws-sdk/*` keep the real Command classes and fake only `send`/`getSignedUrl`.
   `test/helpers/s3.js` has the matchers.

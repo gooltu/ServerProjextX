@@ -4,8 +4,7 @@ let { S3Client } = require('@aws-sdk/client-s3');
 let { staticCredentials } = require('./awsCredentials');
 
 // Explicit, self-contained client: its region and credentials are set here and
-// shared with no other AWS client (Cognito in controllers/registration.js uses
-// different credentials and a different region).
+// shared with no other AWS client.
 //
 // requestChecksumCalculation: by default SDK v3 adds a CRC32 of the body to
 // every PutObject, and a presigned PUT then carries the checksum of an empty
