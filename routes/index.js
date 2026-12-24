@@ -77,6 +77,7 @@ router.get('/updateGiftStatus', passport.authenticate('jwt'), controller.wallet.
 // Google Play Billing (controllers/iap.js). The RTDN webhook is called by Pub/Sub, authenticated
 // by the secret path segment only.
 router.get('/iap/products', passport.authenticate('jwt'), controller.iap.getProducts);
+router.get('/iap/purchases', passport.authenticate('jwt'), controller.iap.getPurchaseHistory);
 router.post('/iap/google/verify', passport.authenticate('jwt'), controller.iap.verifyGooglePurchase);
 router.post('/play/rtdn/:secret', controller.iap.rtdn);
 

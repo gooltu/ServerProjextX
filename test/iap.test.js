@@ -289,3 +289,53 @@ describe('reconcileVoided', () => {
     expect(await jewelCount(user.id, 1)).toBe(100);
   });
 });
+
+describe('GET /iap/purchases', () => {
+  function history(user, query = '') {
+    return request().get(`/iap/purchases${query}`).set('Authorization', `Bearer ${mintAccessToken(user.id)}`);
+  }
+
+  test('lists only the caller\'s purchases, newest first, revoked included', async () => {
+    const user = await player();
+    const other = await player();
+    googlePlay.getProductPurchase
+      .mockResolvedValueOnce(purchase(user.id, { orderId: 'GPA.h-1' }))
+      .mockResolvedValueOnce(purchase(user.id, { orderId: 'GPA.h-2', quantity: 2 }))
+      .mockResolvedValueOnce(purchase(other.id, { orderId: 'GPA.h-3' }));
+    await verify(user, 'diamonds_5', 'tok-h1');
+    await verify(user, 'coins_50', 'tok-h2');
+    await verify(other, 'coins_100', 'tok-h3');
+    await knex('iap_purchases').where({ order_id: 'GPA.h-1' }).update({ status: 'revoked', revoked_at: new Date() });
+
+    const res = await history(user);
+
+    expect(res.status).toBe(200);
+    expect(res.body.hasMore).toBe(false);
+    expect(res.body.purchases.map(p => p.orderId)).toEqual(['GPA.h-2', 'GPA.h-1']);
+    expect(res.body.purchases[0]).toMatchObject({ productId: 'coins_50', quantity: 2, grant: { coins: 100 }, status: 'credited' });
+    expect(res.body.purchases[0].purchaseTime).toBeTruthy();
+    expect(res.body.purchases[1]).toMatchObject({ productId: 'diamonds_5', grant: { diamonds: 5 }, status: 'revoked' });
+    expect(res.body.purchases[1].revokedAt).toBeTruthy();
+    expect(res.body.purchases[0]).not.toHaveProperty('purchase_token');
+  });
+
+  test('pages with before + limit', async () => {
+    const user = await player();
+    for (let i = 0; i < 3; i++) {
+      googlePlay.getProductPurchase.mockResolvedValueOnce(purchase(user.id, { orderId: `GPA.p-${i}` }));
+      await verify(user, 'coins_50', `tok-p${i}`);
+    }
+
+    const first = await history(user, '?limit=2');
+    expect(first.body.purchases.map(p => p.orderId)).toEqual(['GPA.p-2', 'GPA.p-1']);
+    expect(first.body.hasMore).toBe(true);
+
+    const second = await history(user, `?limit=2&before=${first.body.purchases[1].id}`);
+    expect(second.body.purchases.map(p => p.orderId)).toEqual(['GPA.p-0']);
+    expect(second.body.hasMore).toBe(false);
+  });
+
+  test('needs a JWT', async () => {
+    expect((await request().get('/iap/purchases')).status).toBe(401);
+  });
+});

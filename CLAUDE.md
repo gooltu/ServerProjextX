@@ -129,6 +129,7 @@ All products are consumables listed in `utils/iapCatalog.js` (`diamond_1`, `diam
   - A transient error returns 500, so Pub/Sub redelivers.
 - **Backstop:** run `node scripts/play-reconcile.js [days]` from cron. It retries unconsumed rows and revokes anything in Play's voided-purchases list.
 - **Config:** `PLAY_PACKAGE_NAME`, plus `PLAY_SA_CLIENT_EMAIL`/`PLAY_SA_PRIVATE_KEY`, which fall back to the Firebase service account. That account needs View financial data and Manage orders in Play Console. Without these, verify returns 503.
+- **History:** `GET /iap/purchases?before=&limit=` (JWT) lists the user's own rows, newest first (50 a page, at most 100), revoked ones included, with `hasMore`. The app's Settings › Transaction history reads it.
 - `iap_purchases` is in `USER_ID_TABLES`, so account deletion and admin reset clear it.
 
 Public legal pages are `GET /privacy`, `/terms` and `/legal.css` (`public/`). The policy text is a draft and needs legal review.
