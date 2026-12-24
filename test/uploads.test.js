@@ -23,6 +23,8 @@ function headByKey(byKey) {
   }));
 }
 
+const daysAgo = days => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
 async function authed(path, body, userId) {
   const user = userId ? { id: userId } : await createTestUser();
   return request().post(path).set('Authorization', `Bearer ${mintAccessToken(user.id)}`).send(body);
@@ -42,24 +44,27 @@ describe('POST /getProfilePicUploadUrl', () => {
     expect(res.body).toEqual({
       error: false,
       uploadUrl: 'https://mock-s3-url.test/signed',
-      key: `uploads/${user.id}/profile`,
+      key: `uploads/profiles/${user.id}/profile`,
       thumbUploadUrl: 'https://mock-s3-url.test/signed',
-      thumbKey: `uploads/${user.id}/profile_thumb`
+      thumbKey: `uploads/profiles/${user.id}/profile_thumb`
     });
     expect(s3Mocks.getSignedUrlPromise).toHaveBeenCalledWith('putObject',
-      expect.objectContaining({ Key: `uploads/${user.id}/profile_thumb`, ContentType: 'image/jpeg' }));
+      expect.objectContaining({ Key: `uploads/profiles/${user.id}/profile_thumb`, ContentType: 'image/jpeg' }));
   });
 });
 
 describe('POST /deleteProfilePic', () => {
-  test("empties only the caller's own two keys", async () => {
+  test("empties only the caller's own keys, current and legacy", async () => {
     s3Mocks.putObject.mockClear();
     const user = await createTestUser();
     const res = await authed('/deleteProfilePic', { userId: user.id + 1 }, user.id);
 
     expect(res.body).toEqual({ error: false });
-    expect(s3Mocks.putObject).toHaveBeenCalledTimes(2);
-    for (const Key of [`uploads/${user.id}/profile`, `uploads/${user.id}/profile_thumb`]) {
+    expect(s3Mocks.putObject).toHaveBeenCalledTimes(4);
+    for (const Key of [
+      `uploads/profiles/${user.id}/profile`, `uploads/profiles/${user.id}/profile_thumb`,
+      `uploads/${user.id}/profile`, `uploads/${user.id}/profile_thumb`
+    ]) {
       expect(s3Mocks.putObject).toHaveBeenCalledWith(expect.objectContaining({ Bucket: BUCKET, Key, Body: '' }));
     }
   });
@@ -71,11 +76,11 @@ describe('POST /deleteProfilePic', () => {
 });
 
 describe('POST /getProfilePicDownloadUrl', () => {
-  const full = { ContentLength: 400000, ETag: '"full-v1"', LastModified: new Date('2026-12-01T10:00:00Z') };
-  const thumb = { ContentLength: 20000, ETag: '"thumb-v1"', LastModified: new Date('2026-12-01T10:00:00Z') };
+  const full = { ContentLength: 400000, ETag: '"full-v1"', LastModified: daysAgo(10) };
+  const thumb = { ContentLength: 20000, ETag: '"thumb-v1"', LastModified: daysAgo(10) };
 
   test('full by default, with its version', async () => {
-    headByKey({ 'uploads/42/profile': full, 'uploads/42/profile_thumb': thumb });
+    headByKey({ 'uploads/profiles/42/profile': full, 'uploads/profiles/42/profile_thumb': thumb });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42 });
     expect(res.body).toEqual({
       error: false, downloadUrl: 'https://mock-s3-url.test/signed', version: '"full-v1"', variant: 'full'
@@ -84,28 +89,28 @@ describe('POST /getProfilePicDownloadUrl', () => {
 
   test('the small copy when asked and it is current', async () => {
     s3Mocks.getSignedUrlPromise.mockClear();
-    headByKey({ 'uploads/42/profile': full, 'uploads/42/profile_thumb': thumb });
+    headByKey({ 'uploads/profiles/42/profile': full, 'uploads/profiles/42/profile_thumb': thumb });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42, variant: 'thumb' });
     expect(res.body).toMatchObject({ error: false, version: '"thumb-v1"', variant: 'thumb' });
     expect(s3Mocks.getSignedUrlPromise).toHaveBeenCalledWith('getObject',
-      expect.objectContaining({ Key: 'uploads/42/profile_thumb' }));
+      expect.objectContaining({ Key: 'uploads/profiles/42/profile_thumb' }));
   });
 
   test('the full photo when there is no small copy (older uploads)', async () => {
-    headByKey({ 'uploads/42/profile': full });
+    headByKey({ 'uploads/profiles/42/profile': full });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42, variant: 'thumb' });
     expect(res.body).toMatchObject({ error: false, version: '"full-v1"', variant: 'full' });
   });
 
   test('the full photo when the small copy is older than it', async () => {
-    const newerFull = { ...full, ETag: '"full-v2"', LastModified: new Date('2026-12-02T10:00:00Z') };
-    headByKey({ 'uploads/42/profile': newerFull, 'uploads/42/profile_thumb': thumb });
+    const newerFull = { ...full, ETag: '"full-v2"', LastModified: daysAgo(9) };
+    headByKey({ 'uploads/profiles/42/profile': newerFull, 'uploads/profiles/42/profile_thumb': thumb });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42, variant: 'thumb' });
     expect(res.body).toMatchObject({ version: '"full-v2"', variant: 'full' });
   });
 
   test('noPicture for a removed (empty) photo', async () => {
-    headByKey({ 'uploads/42/profile': { ...full, ContentLength: 0 }, 'uploads/42/profile_thumb': { ...thumb, ContentLength: 0 } });
+    headByKey({ 'uploads/profiles/42/profile': { ...full, ContentLength: 0 }, 'uploads/profiles/42/profile_thumb': { ...thumb, ContentLength: 0 } });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42, variant: 'thumb' });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ error: true, noPicture: true, message: 'No profile picture' });
@@ -118,15 +123,62 @@ describe('POST /getProfilePicDownloadUrl', () => {
   });
 
   test('a 404 for a missing key (a role with s3:ListBucket) is noPicture too', async () => {
-    headByKey({ 'uploads/42/profile': notFound() });
+    headByKey({ 'uploads/profiles/42/profile': notFound() });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42 });
     expect(res.body).toEqual({ error: true, noPicture: true, message: 'No profile picture' });
   });
 
   test('an S3 failure is an error, not noPicture', async () => {
-    headByKey({ 'uploads/42/profile': Object.assign(new Error('boom'), { statusCode: 500 }) });
+    headByKey({ 'uploads/profiles/42/profile': Object.assign(new Error('boom'), { statusCode: 500 }) });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42 });
     expect(res.body.noPicture).toBeUndefined();
     expect(res.status).toBeGreaterThanOrEqual(400);
+  });
+
+  test('falls back to the legacy keys when the current ones are missing', async () => {
+    s3Mocks.getSignedUrlPromise.mockClear();
+    headByKey({ 'uploads/42/profile': full, 'uploads/42/profile_thumb': thumb });
+    const res = await authed('/getProfilePicDownloadUrl', { userId: 42, variant: 'thumb' });
+    expect(res.body).toMatchObject({ error: false, version: '"thumb-v1"', variant: 'thumb' });
+    expect(s3Mocks.getSignedUrlPromise).toHaveBeenCalledWith('getObject',
+      expect.objectContaining({ Key: 'uploads/42/profile_thumb' }));
+  });
+
+  test('noPicture once the photo is older than 60 days', async () => {
+    const old = { ...full, LastModified: daysAgo(61) };
+    headByKey({ 'uploads/profiles/42/profile': old, 'uploads/profiles/42/profile_thumb': { ...thumb, LastModified: daysAgo(61) } });
+    const res = await authed('/getProfilePicDownloadUrl', { userId: 42, variant: 'thumb' });
+    expect(res.body).toEqual({ error: true, noPicture: true, message: 'No profile picture' });
+  });
+
+  test('a legacy photo older than 60 days is noPicture too', async () => {
+    headByKey({ 'uploads/42/profile': { ...full, LastModified: daysAgo(90) } });
+    const res = await authed('/getProfilePicDownloadUrl', { userId: 42 });
+    expect(res.body).toEqual({ error: true, noPicture: true, message: 'No profile picture' });
+  });
+
+  test('a photo 59 days old is still served', async () => {
+    headByKey({ 'uploads/profiles/42/profile': { ...full, LastModified: daysAgo(59) } });
+    const res = await authed('/getProfilePicDownloadUrl', { userId: 42 });
+    expect(res.body).toMatchObject({ error: false, variant: 'full' });
+  });
+});
+
+describe('POST /getUploadUrl', () => {
+  test('puts chat media under uploads/media/<userId>/', async () => {
+    const user = await createTestUser();
+    const res = await authed('/getUploadUrl', { filename: 'a b.jpg', contentType: 'image/jpeg' }, user.id);
+    expect(res.body.error).toBe(false);
+    expect(res.body.key).toMatch(new RegExp(`^uploads/media/${user.id}/[0-9a-f-]{36}-a_b\\.jpg$`));
+  });
+});
+
+describe('POST /getDownloadUrl', () => {
+  test('signs a GET without asking S3 anything', async () => {
+    s3Mocks.headObject.mockClear();
+    const key = 'uploads/media/42/0b0c3a52-6f7e-4a55-9a0e-3f1f5c3f1a11-photo.jpg';
+    const res = await authed('/getDownloadUrl', { key });
+    expect(res.body).toEqual({ error: false, downloadUrl: 'https://mock-s3-url.test/signed' });
+    expect(s3Mocks.headObject).not.toHaveBeenCalled();
   });
 });
