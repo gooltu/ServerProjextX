@@ -4,7 +4,7 @@ let knex = require('../db/knex');
 
 let Promise = require('bluebird');
 
-let twoFactorSms = require('../utils/twoFactorSms');
+// let twoFactorSms = require('../utils/twoFactorSms'); // invite SMS disabled, see inviteUser
 
 let contacts = module.exports;
 
@@ -198,23 +198,24 @@ contacts.inviteUser = function (req, res, next) {
 			else {
 
 
-				knex('jcusers').where({ id: req.user.id }).select('phone')
-					.then(myphone => {
+				// Invite SMS disabled until the 2factor.in account is active again.
+				// knex('jcusers').where({ id: req.user.id }).select('phone')
+				// 	.then(myphone => {
 
-						let bodyvar = {
-							From: 'JCCHAT',
-							To: req.body.phone,
-							TemplateName: 'JCinvitation',
-							VAR1: myphone[0].phone,
-							VAR2: 'https://bit.ly/3dBv6ul'
-						}
+				// 		let bodyvar = {
+				// 			From: 'JCCHAT',
+				// 			To: req.body.phone,
+				// 			TemplateName: 'JCinvitation',
+				// 			VAR1: myphone[0].phone,
+				// 			VAR2: 'https://bit.ly/3dBv6ul'
+				// 		}
 
-						twoFactorSms.sendTemplate(bodyvar);
+				// 		twoFactorSms.sendTemplate(bodyvar);
 
-					})
-					.catch(err => {
-						next(err)
-					})
+				// 	})
+				// 	.catch(err => {
+				// 		next(err)
+				// 	})
 
 
 
