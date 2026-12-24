@@ -190,8 +190,6 @@ registration.getAccessToken = function (req, res, next) {
 		if (err)
 			return next(err);
 
-		console.log(data);
-
 		knex('jcusers').where({ id: data.id, scode: data.scode }).select('id')
 			.then((user) => {
 
@@ -378,8 +376,6 @@ registration.updatePushNotificationToken = function (req, res, next) {
 
 
 registration.awsToken = function (req, res, next) {
-
-	console.log('id::' + req.user.id);
 
 	let cognitoidentity = new AWS.CognitoIdentity();
 

@@ -63,8 +63,6 @@ contacts.getProfile = function (req, res, next) {
 
 contacts.getUserProfile = function (req, res, next) {
 
-	console.log('ID: ' + req.body.user_id);
-
 	if (!req.body.user_id) {
 		let err = new Error('Invalid Data');
 		next(err);
@@ -210,8 +208,6 @@ contacts.inviteUser = function (req, res, next) {
 							VAR1: myphone[0].phone,
 							VAR2: 'https://bit.ly/3dBv6ul'
 						}
-
-						console.log('BODY VAR', bodyvar)
 
 						twoFactorSms.sendTemplate(bodyvar);
 

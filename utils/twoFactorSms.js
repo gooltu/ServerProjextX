@@ -22,7 +22,7 @@ function send(label, path, options) {
 			return json;
 		})
 		.catch(err => {
-			console.error(`2factor SMS request failed (${label}): ${err.name}${err.code ? ' ' + err.code : ''}`);
+			console.error(`2factor SMS request failed (${label}): ${err.type || err.code || err.name || 'error'}`);
 			return null;
 		});
 }
