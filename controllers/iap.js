@@ -9,6 +9,7 @@ let config = require('../utils/config');
 let googlePlay = require('../utils/googlePlay');
 let { PRODUCTS, getProduct } = require('../utils/iapCatalog');
 let { creditPurchase, revokePurchase, PurchaseError } = require('../utils/playPurchases');
+let { errSummary } = require('../utils/logSafe');
 
 let iap = module.exports;
 
@@ -143,7 +144,7 @@ async function creditFromNotification(productId, purchaseToken) {
 		console.log(`RTDN: purchase ${purchase.orderId} for user ${userId}: ${out.result}`);
 	} catch (err) {
 		if (err instanceof PurchaseError) {
-			console.warn(`RTDN: purchase ${purchase.orderId} not credited: ${err.message}`);
+			console.warn(`RTDN: purchase ${purchase.orderId} not credited: ${errSummary(err)}`);
 			return;
 		}
 		throw err;
@@ -179,7 +180,7 @@ iap.rtdn = async function (req, res) {
 		// testNotification, subscriptionNotification: nothing to do.
 		return res.status(204).end();
 	} catch (err) {
-		console.error('RTDN handling failed:', err);
+		console.error('RTDN handling failed:', errSummary(err));
 		return res.status(500).json({ error: true, message: 'Retry later' });
 	}
 };

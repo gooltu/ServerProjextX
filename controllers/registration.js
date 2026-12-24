@@ -205,8 +205,6 @@ registration.getAccessToken = function (req, res, next) {
 		if (err)
 			return next(err);
 
-		console.log(data);
-
 		knex('jcusers').where({ id: data.id, scode: data.scode }).select('id')
 			.then((user) => {
 
@@ -353,7 +351,8 @@ registration.resendVcode = function (req, res, next) {
 					}
 				)
 					.then(res => res.json())
-					.then(json => console.log(json));
+					.then(json => { if (json.Status !== 'Success') console.warn('2factor OTP SMS not sent:', json.Status); })
+					.catch(err => console.error('2factor OTP SMS request failed:', err.type || err.code || 'error'));
 
 
 				res.json({ error: false, request: 'resendVcode' });
@@ -400,8 +399,6 @@ registration.updatePushNotificationToken = function (req, res, next) {
 
 
 registration.awsToken = function (req, res, next) {
-
-	console.log('id::' + req.user.id);
 
 	let cognitoidentity = new AWS.CognitoIdentity();
 

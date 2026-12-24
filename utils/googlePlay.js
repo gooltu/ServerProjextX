@@ -48,7 +48,13 @@ async function call(method, path, query) {
 		if (qs) url += '?' + qs;
 	}
 
-	let res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+	let res;
+	try {
+		res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+	} catch (err) {
+		// node-fetch puts the URL, and so the purchase token, in its message. Keep it out of logs.
+		throw new PlayApiError(`Google Play API request failed: ${err.type || err.code || 'network error'}`, 503);
+	}
 	let text = await res.text();
 
 	if (res.status === 400 || res.status === 404 || res.status === 410)
