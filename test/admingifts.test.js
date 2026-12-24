@@ -4,7 +4,7 @@ const request = require('./helpers/app');
 const { knex } = require('./helpers/db');
 const { createAdmin, createTestUser } = require('./helpers/fixtures');
 const { mintAccessToken, mintAdminToken } = require('./helpers/auth');
-const { __mocks: s3Mocks } = require('aws-sdk');
+const { s3Mocks, getSignedUrl, signedWith, GetObjectCommand } = require('./helpers/s3');
 
 // jeweltype is seeded statically (globalSetup): 0 diamond, 1 coin, 3..17 j3..j17 (named after their id).
 
@@ -205,7 +205,8 @@ describe('admingifts.js', () => {
     const match = res.body.url.match(/^http:\/\/127\.0\.0\.1:\d+\/giftimage\/([0-9a-f-]{36}\.png)$/);
     expect(match).not.toBeNull();
     expect(s3Mocks.putObject).toHaveBeenCalledWith(expect.objectContaining({
-      Bucket: 'jewelchat-uploads-prod', Key: `uploads/gifts/${match[1]}`, ContentType: 'image/png'
+      Bucket: 'jewelchat-uploads-prod', Key: `uploads/gifts/${match[1]}`, ContentType: 'image/png',
+      Body: Buffer.from('fake png bytes')
     }));
     expect(await knex('adminlogs').where({ action: 'gift_image_upload' })).toHaveLength(1);
 
@@ -239,14 +240,14 @@ describe('admingifts.js', () => {
   });
 
   test('gift image URLs redirect to a presigned S3 URL without auth', async () => {
-    s3Mocks.getSignedUrlPromise.mockClear();
+    getSignedUrl.mockClear();
     const name = '0b0c6d2e-3f4a-4b5c-8d6e-7f8091a2b3c4.png';
 
     const res = await request().get(`/giftimage/${name}`);
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe('https://mock-s3-url.test/signed');
-    expect(s3Mocks.getSignedUrlPromise).toHaveBeenCalledWith('getObject',
-      expect.objectContaining({ Bucket: 'jewelchat-uploads-prod', Key: `uploads/gifts/${name}` }));
+    expect(getSignedUrl).toHaveBeenCalledWith(
+      ...signedWith(GetObjectCommand, { Bucket: 'jewelchat-uploads-prod', Key: `uploads/gifts/${name}` }, 3600));
 
     const bad = await request().get('/giftimage/profile.png');
     expect(bad.status).toBe(404);

@@ -2,17 +2,26 @@
 
 // Unit tests for utils/mongooseAdmin.js. Every other test file mocks this module out, so this is
 // the only coverage of the ASG instance lookup, node failover and GraphQL response handling.
-// node-fetch is auto-mocked (__mocks__/node-fetch.js); aws-sdk's EC2 is added here.
+// node-fetch is auto-mocked (__mocks__/node-fetch.js); the EC2 client is mocked here. Its
+// send() hands a DescribeInstancesCommand's input to mockDescribeInstances.
 
 const mockDescribeInstances = jest.fn();
-jest.mock('aws-sdk', () => {
-  const base = jest.requireActual('../__mocks__/aws-sdk');
+const mockInstanceRole = { instanceRole: true };
+jest.mock('@aws-sdk/credential-providers', () => ({ fromInstanceMetadata: jest.fn(() => mockInstanceRole) }));
+jest.mock('@aws-sdk/client-ec2', () => {
+  const actual = jest.requireActual('@aws-sdk/client-ec2');
   return {
-    ...base,
-    EC2: jest.fn(() => ({ describeInstances: mockDescribeInstances })),
-    EC2MetadataCredentials: jest.fn()
+    DescribeInstancesCommand: actual.DescribeInstancesCommand,
+    EC2Client: jest.fn(() => ({
+      send: command => command instanceof actual.DescribeInstancesCommand
+        ? mockDescribeInstances(command.input)
+        : Promise.reject(new Error(`EC2 mock: no handler for ${command.constructor.name}`))
+    }))
   };
 });
+
+const { EC2Client } = require('@aws-sdk/client-ec2');
+const { fromInstanceMetadata } = require('@aws-sdk/credential-providers');
 
 const fetch = require('node-fetch');
 const config = require('../utils/config');
@@ -31,7 +40,7 @@ function reply(status, body) {
 }
 
 function instances(...ips) {
-  return { promise: () => Promise.resolve({ Reservations: [{ Instances: ips.map(ip => ({ PrivateIpAddress: ip })) }] }) };
+  return Promise.resolve({ Reservations: [{ Instances: ips.map(ip => ({ PrivateIpAddress: ip })) }] });
 }
 
 beforeEach(() => {
@@ -85,6 +94,9 @@ describe('graphql transport', () => {
     });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0][0]).toBe('http://10.0.1.5:5551/api/graphql');
+    // The instance role, never the default chain (which would find the S3 uploader's static keys).
+    expect(EC2Client).toHaveBeenCalledWith({ region: process.env.AWS_REGION, credentials: mockInstanceRole });
+    expect(fromInstanceMetadata).toHaveBeenCalled();
   });
 
   test('moves to the next node only when the first cannot be reached', async () => {
@@ -121,7 +133,7 @@ describe('graphql transport', () => {
 
   test('throws when the ASG has no running instances', async () => {
     config.mongooseAdminUrl = null;
-    mockDescribeInstances.mockReturnValueOnce({ promise: () => Promise.resolve({ Reservations: [] }) });
+    mockDescribeInstances.mockReturnValueOnce(Promise.resolve({ Reservations: [] }));
 
     await expect(mongooseAdmin.removeUser(7)).rejects.toThrow('no running instances in ASG mongooseim-asg');
     expect(fetch).not.toHaveBeenCalled();
