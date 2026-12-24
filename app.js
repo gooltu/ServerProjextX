@@ -25,8 +25,9 @@ app.use(bodyParser.urlencoded({ extended: false }));
 
 
 
+// Stateless JWT auth: no sessions. Every passport.authenticate call passes { session: false };
+// passport >= 0.6 otherwise tries to start a login session and fails without express-session.
 app.use(passport.initialize());
-app.use(passport.session());
 
 app.use('/', routes);
 app.use('/mongooseim/', routes_mongooseim);
