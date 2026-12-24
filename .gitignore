@@ -36,7 +36,6 @@ knexfile_development.js
 
 .DS_Store
 
-package-lock.json
 
 .env
 

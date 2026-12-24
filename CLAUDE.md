@@ -51,6 +51,10 @@ together through `controllers/index.js`) → `db/knex.js` (single shared Knex in
 subsequent endpoints go through `passport.authenticate('jwt')`, verified in `utils/passport.js`
 (`verifyPayload` trusts the JWT payload as-is, no DB lookup — session-free, stateless).
 
+**Request ids/phones must be scalars**: routes that pass a `req.body`/`req.query` id or phone into a
+knex `where()` wrap the handler in `requireScalar('field', ...)` (`utils/requireScalar.js`), which
+answers 400 to an object or array value (GHSA-4jv9-3563-23j3). Add it to any new route that does.
+
 **Controllers are domain modules, not classes** — each `controllers/*.js` exports an object of
 route-handler functions and talks directly to `db/knex.js` (no repository/service layer). Domains:
 `registration` (signup/OTP/AWS Cognito token), `contacts` (profile, leaderboard, invites),
