@@ -1,6 +1,6 @@
 'use strict';
 
-exports.up = function(knex, Promise) {  
+exports.up = function(knex) {
 
   return knex.schema.createTable('jcusers', function(table){
       table.increments('id');      
