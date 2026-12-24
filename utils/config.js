@@ -54,3 +54,8 @@ config.playPackageName = process.env.PLAY_PACKAGE_NAME || null;
 config.playClientEmail = process.env.PLAY_SA_CLIENT_EMAIL || process.env.client_email || null;
 config.playPrivateKey = process.env.PLAY_SA_PRIVATE_KEY || process.env.private_key || null;
 config.playRtdnSecret = process.env.PLAY_RTDN_SECRET || (config.env === 'production' ? null : 'dev-rtdn-secret');
+
+// 2factor.in SMS API key (utils/twoFactorSms.js): OTP resends and contact-invite SMS. The key
+// goes in the request URL path, so never log those URLs. Unset = SMS sends are skipped
+// with a warning.
+config.twoFactorApiKey = process.env.TWOFACTOR_API_KEY || null;

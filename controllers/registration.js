@@ -6,11 +6,11 @@ let jwt = require('jsonwebtoken');
 
 let passport = require('passport');
 
-let nodefetch = require('node-fetch');
-
 let initializeGame = require('../utils/initializeGame');
 
 let config = require('../utils/config');
+
+let twoFactorSms = require('../utils/twoFactorSms');
 
 let AWS = require('aws-sdk');
 
@@ -75,18 +75,9 @@ registration.registerPhoneNumber = function (req, res, next) {
 				knex('jcusers').where({ phone }).update({ vcode: se })
 					.then(() => {
 
-						//'https://2factor.in/API/V1/19a8cb68-fd88-11e9-9fa5-0200cd936042/SMS/'+phone+'/'+se+'/JewelChatRegistrationOTP'
-
 						if (phone !== '910000000000') {
 
-							//console.log('OTP SMS')
-							// let smsurl = 'https://2factor.in/API/V1/19a8cb68-fd88-11e9-9fa5-0200cd936042/SMS/' + phone + '/' + se + '/JewelChatRegistrationOTP';
-
-							// nodefetch(smsurl, {
-							// 	headers: { 'cache-control': 'no-cache' }
-							// })
-							// 	.then(res => res.json())
-							// 	.then(json => console.log(json));
+							// OTP SMS disabled while the OTP is fixed; re-enable with twoFactorSms.sendOtp(phone, se).
 
 						}
 
@@ -121,13 +112,7 @@ registration.registerPhoneNumber = function (req, res, next) {
 				knex.table('jcusers').insert({ phone, vcode: se, name: 'defaultJCUname', status: 'Keep collecting...' })
 					.then(id => {
 
-						// let smsurl = 'https://2factor.in/API/V1/19a8cb68-fd88-11e9-9fa5-0200cd936042/SMS/' + phone + '/' + se + '/JewelChatRegistrationOTP';
-
-						// nodefetch(smsurl, {
-						// 	headers: { 'cache-control': 'no-cache' }
-						// })
-						// 	.then(res => res.json())
-						// 	.then(json => console.log(json));
+						// OTP SMS disabled while the OTP is fixed; re-enable with twoFactorSms.sendOtp(phone, se).
 
 						return res.json({ error: false, userId: id[0], active: false, name: 'defaultJCUname', status_msg: 'Keep collecting...', domain: 'jewelchat.net' });
 
@@ -344,15 +329,7 @@ registration.resendVcode = function (req, res, next) {
 
 			if (user.length > 0) {
 
-				nodefetch(
-					'https://2factor.in/API/V1/19a8cb68-fd88-11e9-9fa5-0200cd936042/SMS/' + user[0].phone + '/' + user[0].vcode + '/JewelChatRegistrationOTP',
-					{
-						headers: { 'cache-control': 'no-cache' },
-					}
-				)
-					.then(res => res.json())
-					.then(json => { if (json.Status !== 'Success') console.warn('2factor OTP SMS not sent:', json.Status); })
-					.catch(err => console.error('2factor OTP SMS request failed:', err.type || err.code || 'error'));
+				twoFactorSms.sendOtp(user[0].phone, user[0].vcode);
 
 
 				res.json({ error: false, request: 'resendVcode' });

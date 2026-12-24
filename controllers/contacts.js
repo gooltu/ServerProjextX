@@ -4,7 +4,7 @@ let knex = require('../db/knex');
 
 let Promise = require('bluebird');
 
-let nodefetch = require('node-fetch');
+let twoFactorSms = require('../utils/twoFactorSms');
 
 let contacts = module.exports;
 
@@ -209,15 +209,7 @@ contacts.inviteUser = function (req, res, next) {
 							VAR2: 'https://bit.ly/3dBv6ul'
 						}
 
-						nodefetch('https://2factor.in/API/V1/19a8cb68-fd88-11e9-9fa5-0200cd936042/ADDON_SERVICES/SEND/TSMS',
-							{
-								method: 'post',
-								body: JSON.stringify(bodyvar),
-								headers: { 'cache-control': 'no-cache' },
-							})
-							.then(resp => resp.json())
-							.then(json => { if (json.Status !== 'Success') console.warn('2factor invite SMS not sent:', json.Status); })
-							.catch(err => console.error('2factor invite SMS request failed:', err.type || err.code || 'error'));
+						twoFactorSms.sendTemplate(bodyvar);
 
 					})
 					.catch(err => {
