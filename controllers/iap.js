@@ -22,6 +22,54 @@ iap.getProducts = function (req, res) {
 	return res.json({ error: false, products });
 };
 
+const HISTORY_PAGE_SIZE = 50;
+const HISTORY_MAX_PAGE_SIZE = 100;
+
+function parseGrant(v) {
+	if (typeof v !== 'string') return v || {};
+	try {
+		return JSON.parse(v);
+	} catch (e) {
+		return {};
+	}
+}
+
+// GET /iap/purchases?before=<id>&limit=<n> - the signed-in user's Play purchases, newest first,
+// for the app's Settings > Transaction history. Revoked (refunded) ones are included with
+// status 'revoked'. Page with `before` = the last id of the previous page while hasMore is true.
+iap.getPurchaseHistory = async function (req, res, next) {
+	let limit = Number.parseInt(req.query.limit, 10);
+	if (!Number.isInteger(limit) || limit < 1) limit = HISTORY_PAGE_SIZE;
+	limit = Math.min(limit, HISTORY_MAX_PAGE_SIZE);
+	let before = Number.parseInt(req.query.before, 10);
+
+	try {
+		let query = knex('iap_purchases')
+			.where({ user_id: req.user.id })
+			.orderBy('id', 'desc')
+			.limit(limit + 1)
+			.select('id', 'product_id', 'order_id', 'quantity', 'grant', 'status', 'is_test',
+				'purchase_time', 'created_at', 'revoked_at');
+		if (Number.isInteger(before) && before > 0) query = query.where('id', '<', before);
+		let rows = await query;
+		let hasMore = rows.length > limit;
+		let purchases = rows.slice(0, limit).map(r => ({
+			id: r.id,
+			productId: r.product_id,
+			orderId: r.order_id,
+			quantity: r.quantity,
+			grant: parseGrant(r.grant),
+			status: r.status,
+			isTest: Boolean(r.is_test),
+			purchaseTime: r.purchase_time || r.created_at,
+			revokedAt: r.revoked_at
+		}));
+		return res.json({ error: false, purchases, hasMore });
+	} catch (err) {
+		return next(err);
+	}
+};
+
 // POST /iap/google/verify { productId, purchaseToken }
 iap.verifyGooglePurchase = async function (req, res, next) {
 	let { productId, purchaseToken } = req.body || {};
