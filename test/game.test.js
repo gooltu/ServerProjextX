@@ -5,7 +5,7 @@ const config = require('../utils/config');
 const request = require('./helpers/app');
 const { knex } = require('./helpers/db');
 const { createTestUser, createScores, createJewels } = require('./helpers/fixtures');
-const { mintAccessToken } = require('./helpers/auth');
+const { mintAccessToken, mintRefreshToken, mintJewelCode } = require('./helpers/auth');
 
 async function authedUser(overrides = {}) {
   const user = await createTestUser(overrides);
@@ -141,13 +141,7 @@ describe('game.js', () => {
   });
 
   describe('bulkPickJewelVerified', () => {
-    function mintCode(userId, overrides = {}) {
-      return jwt.sign(
-        { id: userId, ts: Date.now(), nonce: 'test-nonce', ...overrides },
-        config.secret,
-        { noTimestamp: true }
-      );
-    }
+    const mintCode = mintJewelCode;
 
     test('applies every legal entry when all codes are valid for this user', async () => {
       const { user, token } = await authedUser();
@@ -224,6 +218,19 @@ describe('game.js', () => {
       expect(j3.count).toBe(0);
     });
 
+    test('rejects a token that is not a jewel code (e.g. a refresh token), crediting nothing', async () => {
+      const { user, token } = await authedUser();
+      await createJewels(user.id, { 3: 0 });
+
+      const res = await request().post('/bulkPickJewelVerified').set('Authorization', `Bearer ${token}`)
+        .send({ jewelarray: [{ type: 3, code: mintRefreshToken(user.id, 'abc') }] });
+
+      expect(res.status).toBe(500);
+      expect(res.body.message).toMatch(/audience/);
+      const j3 = await knex('jewels').where({ user_id: user.id, jeweltype_id: 3 }).first();
+      expect(j3.count).toBe(0);
+    });
+
     test('rejects an empty array', async () => {
       const { token } = await authedUser();
 
@@ -245,7 +252,7 @@ describe('game.js', () => {
       expect(res.body.jewels).toHaveLength(25);
       res.body.jewels.forEach(j => expect([3, 6, 9, 12, 15]).toContain(j));
 
-      const decoded = jwt.verify(res.body.code, config.secret);
+      const decoded = jwt.verify(res.body.code, config.secret, { audience: 'jewel-code' });
       expect(decoded.id).toBe(user.id);
       expect(decoded.ts).toBeDefined();
       expect(decoded.nonce).toBeDefined();
@@ -266,7 +273,7 @@ describe('game.js', () => {
   describe('checkJewelCode', () => {
     test('a code issued to this user reports valid:true with a small, non-negative age', async () => {
       const { user, token } = await authedUser();
-      const code = jwt.sign({ id: user.id, ts: Date.now() - 2000, nonce: 'abc' }, config.secret, { noTimestamp: true });
+      const code = mintJewelCode(user.id, { ts: Date.now() - 2000, nonce: 'abc' });
 
       const res = await request().post('/checkJewelCode').set('Authorization', `Bearer ${token}`)
         .send({ code });
@@ -280,13 +287,23 @@ describe('game.js', () => {
     test('a code issued to a different user is rejected', async () => {
       const { token } = await authedUser();
       const otherUser = await createTestUser({ phone: 919000000901 });
-      const code = jwt.sign({ id: otherUser.id, ts: Date.now(), nonce: 'abc' }, config.secret, { noTimestamp: true });
+      const code = mintJewelCode(otherUser.id, { nonce: 'abc' });
 
       const res = await request().post('/checkJewelCode').set('Authorization', `Bearer ${token}`)
         .send({ code });
 
       expect(res.status).toBe(500);
       expect(res.body.message).toMatch(/Invalid Code/);
+    });
+
+    test('an access token is not accepted as a jewel code', async () => {
+      const { user, token } = await authedUser();
+
+      const res = await request().post('/checkJewelCode').set('Authorization', `Bearer ${token}`)
+        .send({ code: mintAccessToken(user.id) });
+
+      expect(res.status).toBe(500);
+      expect(res.body.message).toMatch(/audience/);
     });
 
     test('a tampered/garbage code is rejected with jsonwebtoken\'s own error', async () => {

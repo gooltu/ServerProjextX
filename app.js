@@ -38,6 +38,9 @@ var passportUtil = require('./utils/passport');
 var opts = {}
 opts.jwtFromRequest = ExtractJwt.fromAuthHeaderAsBearerToken();
 opts.secretOrKey = require('./utils/config').secret;
+// Only access tokens carry this audience. Refresh tokens, chat passwords and jewel codes are
+// signed with the same secret but must not authenticate API requests.
+opts.audience = 'access';
 
 passport.use(new JwtStrategy(opts, passportUtil.verifyPayload));
 

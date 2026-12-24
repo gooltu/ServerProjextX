@@ -12,6 +12,10 @@ const LOT_SIZE = 25;
 const VALID_JEWEL_TYPES = new Set(JEWEL_TYPES);
 
 
+// Jewel codes share config.secret with user tokens; the audience keeps them from being
+// accepted as access tokens, and keeps other tokens from being accepted as jewel codes.
+const JEWEL_CODE_AUDIENCE = 'jewel-code';
+
 game.getJewels = function (req, res, next) {
 
   let jewels = [];
@@ -22,7 +26,7 @@ game.getJewels = function (req, res, next) {
   let code = jwt.sign(
     { id: req.user.id, ts: Date.now(), nonce: crypto.randomUUID() },
     config.secret,
-    { noTimestamp: true }
+    { noTimestamp: true, audience: JEWEL_CODE_AUDIENCE }
   );
 
   res.json({ error: false, jewels, code });
@@ -32,7 +36,7 @@ game.getJewels = function (req, res, next) {
 
 game.checkJewelCode = function (req, res, next) {
 
-  jwt.verify(req.body.code, config.secret, (err, decoded) => {
+  jwt.verify(req.body.code, config.secret, { audience: JEWEL_CODE_AUDIENCE }, (err, decoded) => {
 
     if (err)
       return next(err);
@@ -182,7 +186,7 @@ game.bulkPickJewel = async function (req, res, next) {
 
 
 function verifyCodeForUser(code, userId) {
-  let decoded = jwt.verify(code, config.secret); // throws on bad signature/malformed code
+  let decoded = jwt.verify(code, config.secret, { audience: JEWEL_CODE_AUDIENCE }); // throws on bad signature/malformed code
   if (decoded.id !== userId) {
     throw new Error('Invalid Code');
   }

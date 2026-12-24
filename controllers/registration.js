@@ -196,7 +196,8 @@ registration.getAccessToken = function (req, res, next) {
 				if (user.length > 0) {
 
 					//create access token
-					jwt.sign({ id: user[0].id }, config.secret, { expiresIn: 1800 }, (err, token) => {
+					// The 'access' audience is what passport's user JwtStrategy requires (app.js).
+					jwt.sign({ id: user[0].id }, config.secret, { expiresIn: 1800, audience: 'access' }, (err, token) => {
 						if (err)
 							next(err);
 
