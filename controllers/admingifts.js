@@ -2,6 +2,7 @@
 
 let crypto = require('crypto');
 let knex = require('../db/knex');
+let { PutObjectCommand } = require('@aws-sdk/client-s3');
 let { s3, BUCKET, GIFT_IMAGE_PREFIX, GIFT_IMAGE_NAME_RE } = require('../utils/s3');
 
 // Admin setup of the gift catalog the game section shows (tasksgift.getGiftTasks lists enabled
@@ -222,12 +223,12 @@ admingifts.uploadGiftImage = async function (req, res, next) {
       return badRequest(res, 'Image is empty');
 
     let name = `${crypto.randomUUID()}.${ext}`;
-    await s3.putObject({
+    await s3.send(new PutObjectCommand({
       Bucket: BUCKET,
       Key: GIFT_IMAGE_PREFIX + name,
       Body: req.body,
       ContentType: req.get('Content-Type')
-    }).promise();
+    }));
 
     await knex('adminlogs').insert({ admin_id: req.user.id, action: 'gift_image_upload', payload: JSON.stringify({ name, bytes: req.body.length }) });
     return res.json({ error: false, url: `${req.protocol}://${req.get('host')}/giftimage/${name}` });

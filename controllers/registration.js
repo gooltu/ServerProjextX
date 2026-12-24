@@ -12,15 +12,16 @@ let config = require('../utils/config');
 
 // let twoFactorSms = require('../utils/twoFactorSms'); // OTP SMS disabled, see resendVcode
 
-let AWS = require('aws-sdk');
+let { CognitoIdentityClient, GetOpenIdTokenForDeveloperIdentityCommand } = require('@aws-sdk/client-cognito-identity');
+let { staticCredentials } = require('../utils/awsCredentials');
 
-AWS.config.update({ accessKeyId: process.env.AWS_KEY, secretAccessKey: process.env.AWS_SECRET });
-
-AWS.config.update({ region: 'ap-south-1' });
-
-AWS.config.apiVersions = {
-	cognitoidentity: '2014-06-30'
-};
+// The identity pool is in ap-south-1, whatever AWS_REGION says. AWS_KEY/AWS_SECRET
+// are the developer-provider keys; without them the SDK's default credential chain
+// is used, as with SDK v2's global AWS.config before.
+let cognitoidentity = new CognitoIdentityClient({
+	region: 'ap-south-1',
+	credentials: staticCredentials(process.env.AWS_KEY, process.env.AWS_SECRET)
+});
 
 let googleLibphonenumber = require("google-libphonenumber");
 
@@ -379,8 +380,6 @@ registration.updatePushNotificationToken = function (req, res, next) {
 
 registration.awsToken = function (req, res, next) {
 
-	let cognitoidentity = new AWS.CognitoIdentity();
-
 	let params = {
 		IdentityPoolId: 'ap-south-1:e04ce17e-0b33-4ada-b6a0-962aa9adfb29',
 		Logins: {
@@ -388,15 +387,9 @@ registration.awsToken = function (req, res, next) {
 		}
 	};
 
-	cognitoidentity.getOpenIdTokenForDeveloperIdentity(params, (err, data) => {
-
-		if (err) {
-			return next(err)
-		} else {
-			return res.json(data);
-		}
-
-	});
+	cognitoidentity.send(new GetOpenIdTokenForDeveloperIdentityCommand(params))
+		.then(({ $metadata, ...data }) => res.json(data)) // { IdentityId, Token }, as with SDK v2
+		.catch(err => next(err));
 
 
 

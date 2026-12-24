@@ -1,6 +1,8 @@
 'use strict'
 
 let crypto = require('crypto');
+let { GetObjectCommand, HeadObjectCommand, PutObjectCommand } = require('@aws-sdk/client-s3');
+let { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 let { s3, BUCKET, GIFT_IMAGE_PREFIX, GIFT_IMAGE_NAME_RE } = require('../utils/s3');
 
 const EXPIRES_SECONDS = 300;
@@ -53,14 +55,25 @@ function legacyProfileThumbKey(userId) {
 // 403 means "no such object": GetObject covers every key under uploads/. Treating
 // only 404 as missing made every request for a user with no photo, and every
 // `thumb` request for a photo uploaded without a small copy, answer 500.
-// (aws-sdk v2 HEAD errors carry no body, so err.message is null; match the code.)
+// A HEAD error has no body to name it: AWS SDK v3 names a 404 'NotFound' and a
+// 403 just 'Unknown', so match the HTTP status.
 function headOrNull(key) {
-	return s3.headObject({ Bucket: BUCKET, Key: key }).promise()
+	return s3.send(new HeadObjectCommand({ Bucket: BUCKET, Key: key }))
 		.catch(err => {
-			if (err && (err.code === 'NotFound' || err.statusCode === 404)) return null;
-			if (err && (err.code === 'Forbidden' || err.statusCode === 403)) return null;
+			let status = err && err.$metadata && err.$metadata.httpStatusCode;
+			if (err && (err.name === 'NotFound' || status === 404)) return null;
+			if (status === 403) return null;
 			throw err;
 		});
+}
+
+// Presigned URLs. Signing is local: it makes no call to S3.
+function signedPut(Key, ContentType, expiresIn = EXPIRES_SECONDS) {
+	return getSignedUrl(s3, new PutObjectCommand({ Bucket: BUCKET, Key, ContentType }), { expiresIn });
+}
+
+function signedGet(Key, expiresIn = EXPIRES_SECONDS) {
+	return getSignedUrl(s3, new GetObjectCommand({ Bucket: BUCKET, Key }), { expiresIn });
 }
 
 function hasContent(head) {
@@ -93,12 +106,7 @@ uploads.getUploadUrl = function (req, res, next) {
 
 	let key = `${MEDIA_PREFIX}${req.user.id}/${crypto.randomUUID()}-${sanitizeFilename(filename)}`;
 
-	s3.getSignedUrlPromise('putObject', {
-		Bucket: BUCKET,
-		Key: key,
-		ContentType: contentType,
-		Expires: EXPIRES_SECONDS
-	})
+	signedPut(key, contentType)
 		.then(uploadUrl => res.json({ error: false, uploadUrl, key }))
 		.catch(err => next(err));
 
@@ -119,7 +127,7 @@ uploads.getDownloadUrl = function (req, res, next) {
 		return next(new Error('Invalid Data: key is required'));
 	}
 
-	s3.getSignedUrlPromise('getObject', { Bucket: BUCKET, Key: key, Expires: EXPIRES_SECONDS })
+	signedGet(key)
 		.then(downloadUrl => res.json({ error: false, downloadUrl }))
 		.catch(err => next(err));
 
@@ -140,12 +148,7 @@ uploads.getProfilePicUploadUrl = function (req, res, next) {
 
 	let key = profilePicKey(req.user.id);
 	let thumbKey = profileThumbKey(req.user.id);
-	let sign = Key => s3.getSignedUrlPromise('putObject', {
-		Bucket: BUCKET,
-		Key,
-		ContentType: contentType,
-		Expires: EXPIRES_SECONDS
-	});
+	let sign = Key => signedPut(Key, contentType);
 
 	Promise.all([sign(key), sign(thumbKey)])
 		.then(([uploadUrl, thumbUploadUrl]) => res.json({ error: false, uploadUrl, key, thumbUploadUrl, thumbKey }))
@@ -161,7 +164,7 @@ uploads.getProfilePicUploadUrl = function (req, res, next) {
 // open the chat or profile).
 uploads.deleteProfilePic = function (req, res, next) {
 
-	let empty = Key => s3.putObject({ Bucket: BUCKET, Key, Body: '', ContentType: 'image/jpeg' }).promise();
+	let empty = Key => s3.send(new PutObjectCommand({ Bucket: BUCKET, Key, Body: '', ContentType: 'image/jpeg' }));
 
 	let id = req.user.id;
 	Promise.all([profilePicKey(id), profileThumbKey(id), legacyProfilePicKey(id), legacyProfileThumbKey(id)].map(empty))
@@ -208,7 +211,7 @@ uploads.getProfilePicDownloadUrl = function (req, res, next) {
 				let useThumb = hasContent(thumb) && new Date(thumb.LastModified) >= new Date(full.LastModified);
 				let key = useThumb ? thumbKey : fullKey;
 				let head = useThumb ? thumb : full;
-				return s3.getSignedUrlPromise('getObject', { Bucket: BUCKET, Key: key, Expires: EXPIRES_SECONDS })
+				return signedGet(key)
 					.then(downloadUrl => res.json({
 						error: false,
 						downloadUrl,
@@ -233,7 +236,7 @@ uploads.getGiftImage = function (req, res, next) {
 		return res.sendStatus(404);
 	}
 
-	s3.getSignedUrlPromise('getObject', { Bucket: BUCKET, Key: GIFT_IMAGE_PREFIX + name, Expires: GIFT_IMAGE_EXPIRES_SECONDS })
+	signedGet(GIFT_IMAGE_PREFIX + name, GIFT_IMAGE_EXPIRES_SECONDS)
 		.then(url => {
 			// Cache the redirect for less time than the signed URL lives.
 			res.set('Cache-Control', 'public, max-age=1800');

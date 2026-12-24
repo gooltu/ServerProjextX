@@ -1,7 +1,8 @@
 'use strict';
 
 let fetch = require('node-fetch');
-let AWS = require('aws-sdk');
+let { EC2Client, DescribeInstancesCommand } = require('@aws-sdk/client-ec2');
+let { fromInstanceMetadata } = require('@aws-sdk/credential-providers');
 let config = require('./config');
 
 // Thin client for MongooseIM's admin GraphQL API (mongoose_graphql_handler, schema_endpoint
@@ -21,7 +22,7 @@ function ec2Client() {
 	// AWS_SECRET_ACCESS_KEY for the S3 uploader user (utils/s3.js), and the SDK's default
 	// credential chain would pick those up first. They have no ec2:DescribeInstances.
 	if (!ec2)
-		ec2 = new AWS.EC2({ region: process.env.AWS_REGION, credentials: new AWS.EC2MetadataCredentials() });
+		ec2 = new EC2Client({ region: process.env.AWS_REGION, credentials: fromInstanceMetadata() });
 	return ec2;
 }
 
@@ -29,12 +30,12 @@ async function adminUrls() {
 	if (config.mongooseAdminUrl)
 		return [config.mongooseAdminUrl];
 
-	const res = await ec2Client().describeInstances({
+	const res = await ec2Client().send(new DescribeInstancesCommand({
 		Filters: [
 			{ Name: 'tag:aws:autoscaling:groupName', Values: [config.mongooseAdminAsgName] },
 			{ Name: 'instance-state-name', Values: ['running'] }
 		]
-	}).promise();
+	}));
 	const ips = [];
 	for (const r of res.Reservations || [])
 		for (const i of r.Instances || [])

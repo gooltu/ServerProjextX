@@ -3,24 +3,25 @@
 const request = require('./helpers/app');
 const { createTestUser } = require('./helpers/fixtures');
 const { mintAccessToken } = require('./helpers/auth');
-const { __mocks: s3Mocks } = require('aws-sdk');
+const { s3Mocks, getSignedUrl, signedWith, GetObjectCommand, PutObjectCommand } = require('./helpers/s3');
 
 const BUCKET = 'jewelchat-uploads-prod';
-// What real S3 answers a HEAD for a missing key when the caller has no s3:ListBucket (this
-// server's role): 403 Forbidden, and aws-sdk v2 gives such an error no message.
-const missingKey = () => Object.assign(new Error(), { message: null, code: 'Forbidden', statusCode: 403 });
-const notFound = () => Object.assign(new Error('NotFound'), { code: 'NotFound', statusCode: 404 });
+// A HEAD error has no body, so AWS SDK v3 can only name it by status (test/s3.test.js checks
+// this against the real SDK). What S3 answers for a missing key when the caller has no
+// s3:ListBucket (this server's role) is 403, which v3 names just 'Unknown'.
+const headError = (name, status) =>
+  Object.assign(new Error('UnknownError'), { name, $fault: status < 500 ? 'client' : 'server', $metadata: { httpStatusCode: status } });
+const missingKey = () => headError('Unknown', 403);
+const notFound = () => headError('NotFound', 404);
 
-// headObject answers per key: an object, an Error (rejected), or undefined (404).
+// headObject answers per key: an object, an Error (rejected), or undefined (403, missing).
 function headByKey(byKey) {
-  s3Mocks.headObject.mockImplementation(({ Key }) => ({
-    promise: () => {
-      const value = byKey[Key];
-      if (value === undefined) return Promise.reject(missingKey());
-      if (value instanceof Error) return Promise.reject(value);
-      return Promise.resolve(value);
-    }
-  }));
+  s3Mocks.headObject.mockImplementation(({ Key }) => {
+    const value = byKey[Key];
+    if (value === undefined) return Promise.reject(missingKey());
+    if (value instanceof Error) return Promise.reject(value);
+    return Promise.resolve(value);
+  });
 }
 
 const daysAgo = days => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
@@ -32,12 +33,12 @@ async function authed(path, body, userId) {
 
 afterEach(() => {
   s3Mocks.headObject.mockReset();
-  s3Mocks.headObject.mockImplementation(() => ({ promise: () => Promise.resolve({ ContentLength: 1024 }) }));
+  s3Mocks.headObject.mockImplementation(() => Promise.resolve({ ContentLength: 1024 }));
 });
 
 describe('POST /getProfilePicUploadUrl', () => {
   test('signs a PUT for the full photo and the small copy', async () => {
-    s3Mocks.getSignedUrlPromise.mockClear();
+    getSignedUrl.mockClear();
     const user = await createTestUser();
     const res = await authed('/getProfilePicUploadUrl', { contentType: 'image/jpeg' }, user.id);
 
@@ -48,8 +49,10 @@ describe('POST /getProfilePicUploadUrl', () => {
       thumbUploadUrl: 'https://mock-s3-url.test/signed',
       thumbKey: `uploads/profiles/${user.id}/profile_thumb`
     });
-    expect(s3Mocks.getSignedUrlPromise).toHaveBeenCalledWith('putObject',
-      expect.objectContaining({ Key: `uploads/profiles/${user.id}/profile_thumb`, ContentType: 'image/jpeg' }));
+    expect(getSignedUrl).toHaveBeenCalledTimes(2);
+    for (const Key of [`uploads/profiles/${user.id}/profile`, `uploads/profiles/${user.id}/profile_thumb`]) {
+      expect(getSignedUrl).toHaveBeenCalledWith(...signedWith(PutObjectCommand, { Bucket: BUCKET, Key, ContentType: 'image/jpeg' }, 300));
+    }
   });
 });
 
@@ -88,12 +91,11 @@ describe('POST /getProfilePicDownloadUrl', () => {
   });
 
   test('the small copy when asked and it is current', async () => {
-    s3Mocks.getSignedUrlPromise.mockClear();
+    getSignedUrl.mockClear();
     headByKey({ 'uploads/profiles/42/profile': full, 'uploads/profiles/42/profile_thumb': thumb });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42, variant: 'thumb' });
     expect(res.body).toMatchObject({ error: false, version: '"thumb-v1"', variant: 'thumb' });
-    expect(s3Mocks.getSignedUrlPromise).toHaveBeenCalledWith('getObject',
-      expect.objectContaining({ Key: 'uploads/profiles/42/profile_thumb' }));
+    expect(getSignedUrl).toHaveBeenCalledWith(...signedWith(GetObjectCommand, { Bucket: BUCKET, Key: 'uploads/profiles/42/profile_thumb' }, 300));
   });
 
   test('the full photo when there is no small copy (older uploads)', async () => {
@@ -129,19 +131,18 @@ describe('POST /getProfilePicDownloadUrl', () => {
   });
 
   test('an S3 failure is an error, not noPicture', async () => {
-    headByKey({ 'uploads/profiles/42/profile': Object.assign(new Error('boom'), { statusCode: 500 }) });
+    headByKey({ 'uploads/profiles/42/profile': headError('Unknown', 500) });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42 });
     expect(res.body.noPicture).toBeUndefined();
     expect(res.status).toBeGreaterThanOrEqual(400);
   });
 
   test('falls back to the legacy keys when the current ones are missing', async () => {
-    s3Mocks.getSignedUrlPromise.mockClear();
+    getSignedUrl.mockClear();
     headByKey({ 'uploads/42/profile': full, 'uploads/42/profile_thumb': thumb });
     const res = await authed('/getProfilePicDownloadUrl', { userId: 42, variant: 'thumb' });
     expect(res.body).toMatchObject({ error: false, version: '"thumb-v1"', variant: 'thumb' });
-    expect(s3Mocks.getSignedUrlPromise).toHaveBeenCalledWith('getObject',
-      expect.objectContaining({ Key: 'uploads/42/profile_thumb' }));
+    expect(getSignedUrl).toHaveBeenCalledWith(...signedWith(GetObjectCommand, { Bucket: BUCKET, Key: 'uploads/42/profile_thumb' }, 300));
   });
 
   test('noPicture once the photo is older than 60 days', async () => {
@@ -166,19 +167,24 @@ describe('POST /getProfilePicDownloadUrl', () => {
 
 describe('POST /getUploadUrl', () => {
   test('puts chat media under uploads/media/<userId>/', async () => {
+    getSignedUrl.mockClear();
     const user = await createTestUser();
     const res = await authed('/getUploadUrl', { filename: 'a b.jpg', contentType: 'image/jpeg' }, user.id);
     expect(res.body.error).toBe(false);
+    expect(res.body.uploadUrl).toBe('https://mock-s3-url.test/signed');
     expect(res.body.key).toMatch(new RegExp(`^uploads/media/${user.id}/[0-9a-f-]{36}-a_b\\.jpg$`));
+    expect(getSignedUrl).toHaveBeenCalledWith(...signedWith(PutObjectCommand, { Bucket: BUCKET, Key: res.body.key, ContentType: 'image/jpeg' }, 300));
   });
 });
 
 describe('POST /getDownloadUrl', () => {
   test('signs a GET without asking S3 anything', async () => {
     s3Mocks.headObject.mockClear();
+    getSignedUrl.mockClear();
     const key = 'uploads/media/42/0b0c3a52-6f7e-4a55-9a0e-3f1f5c3f1a11-photo.jpg';
     const res = await authed('/getDownloadUrl', { key });
     expect(res.body).toEqual({ error: false, downloadUrl: 'https://mock-s3-url.test/signed' });
+    expect(getSignedUrl).toHaveBeenCalledWith(...signedWith(GetObjectCommand, { Bucket: BUCKET, Key: key }, 300));
     expect(s3Mocks.headObject).not.toHaveBeenCalled();
   });
 });

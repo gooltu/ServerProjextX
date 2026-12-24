@@ -82,6 +82,19 @@ full documented list. `.env` itself is gitignored; never hardcode secrets into t
 for what that second secret's JSON blob needs to contain; keep them in sync when adding or
 removing a config value.
 
+**AWS (SDK v3, modular `@aws-sdk/*`)**: each client sets its own region and credentials, and
+there is no global config. Static keys are passed only when both halves are set
+(`utils/awsCredentials.js`); otherwise the SDK's default chain is used.
+- `utils/s3.js` is the S3 client (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `AWS_REGION`). It sets
+  `requestChecksumCalculation: 'WHEN_REQUIRED'`. Without it, a presigned PUT signs the CRC32 of an
+  empty body, and S3 rejects the app's upload. `test/s3.test.js` checks this against the real SDK.
+- `controllers/uploads.js` signs with `@aws-sdk/s3-request-presigner`. A HEAD error has no body, so
+  a missing key is matched by `$metadata.httpStatusCode` (403 or 404). v3 names a 403 just `Unknown`.
+- Cognito (`controllers/registration.js`) is always region ap-south-1, with `AWS_KEY`/`AWS_SECRET`.
+- EC2 (`utils/mongooseAdmin.js`) always uses the instance role (`fromInstanceMetadata()`).
+- Tests: `__mocks__/@aws-sdk/*` keep the real Command classes and fake only `send`/`getSignedUrl`.
+  `test/helpers/s3.js` has the matchers.
+
 **Process lifecycle**: `bin/www` calls `process.exit(99)` on any `uncaughtException` — this is
 intentional, paired with Docker's `restart: unless-stopped` policy to self-heal crashed containers.
 It only handles `SIGINT`, not `SIGTERM`, so `docker stop`/`docker compose down` will wait out the

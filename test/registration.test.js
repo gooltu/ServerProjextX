@@ -287,7 +287,43 @@ describe('registration / auth flow', () => {
     });
   });
 
-  // awsToken (Cognito identity exchange) is explicitly out of scope for this pass.
+  describe('awsToken (Cognito developer identity)', () => {
+    const cognito = require('@aws-sdk/client-cognito-identity');
+    const cognitoMocks = cognito.__mocks;
+
+    afterEach(() => cognitoMocks.getOpenIdTokenForDeveloperIdentity.mockClear());
+
+    test("exchanges the caller's user id for a Cognito token, answered as { IdentityId, Token }", async () => {
+      const user = await createTestUser();
+      const res = await request().get('/awsToken').set('Authorization', `Bearer ${mintAccessToken(user.id)}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ IdentityId: 'mock-identity-id', Token: 'mock-token' });
+      expect(cognitoMocks.getOpenIdTokenForDeveloperIdentity).toHaveBeenCalledWith({
+        IdentityPoolId: 'ap-south-1:e04ce17e-0b33-4ada-b6a0-962aa9adfb29',
+        Logins: { 'mayukh.projectx.reactnativeapp': String(user.id) }
+      });
+      // The identity pool's region, whatever AWS_REGION is.
+      expect(cognitoMocks.clients).toHaveLength(1);
+      expect(cognitoMocks.clients[0].config.region).toBe('ap-south-1');
+    });
+
+    test('a Cognito failure is an error', async () => {
+      cognitoMocks.getOpenIdTokenForDeveloperIdentity.mockRejectedValueOnce(
+        Object.assign(new Error('Developer provider not configured'), { name: 'NotAuthorizedException' }));
+      const user = await createTestUser();
+      const res = await request().get('/awsToken').set('Authorization', `Bearer ${mintAccessToken(user.id)}`);
+
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(res.body.IdentityId).toBeUndefined();
+    });
+
+    test('requires auth', async () => {
+      const res = await request().get('/awsToken');
+      expect(res.status).toBe(401);
+      expect(cognitoMocks.getOpenIdTokenForDeveloperIdentity).not.toHaveBeenCalled();
+    });
+  });
 
   describe('App Check gate', () => {
 

@@ -1,16 +1,21 @@
 'use strict'
 
-let AWS = require('aws-sdk');
+let { S3Client } = require('@aws-sdk/client-s3');
+let { staticCredentials } = require('./awsCredentials');
 
-// Explicit, self-contained client — deliberately NOT the global AWS.config,
-// which controllers/registration.js mutates for Cognito (different
-// credentials, different region). Keeping this client's config local avoids
-// cross-contamination in either direction.
-let s3 = new AWS.S3({
-	accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-	secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+// Explicit, self-contained client: its region and credentials are set here and
+// shared with no other AWS client (Cognito in controllers/registration.js uses
+// different credentials and a different region).
+//
+// requestChecksumCalculation: by default SDK v3 adds a CRC32 of the body to
+// every PutObject, and a presigned PUT then carries the checksum of an empty
+// body in its query string, so S3 rejects the app's real upload. WHEN_REQUIRED
+// keeps the URLs as SDK v2 made them. (SDK v3 always signs with SigV4, which
+// ap-south-2 requires.)
+let s3 = new S3Client({
 	region: process.env.AWS_REGION,
-	signatureVersion: 'v4' // ap-south-2 only supports SigV4
+	credentials: staticCredentials(process.env.AWS_ACCESS_KEY_ID, process.env.AWS_SECRET_ACCESS_KEY),
+	requestChecksumCalculation: 'WHEN_REQUIRED'
 });
 
 // Every key must stay under uploads/ - that's the only prefix the uploader
