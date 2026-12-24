@@ -145,7 +145,7 @@ describe('registration / auth flow', () => {
 
       const jwt = require('jsonwebtoken');
       const config = require('../utils/config');
-      const decoded = jwt.verify(res.body.accessToken, config.secret);
+      const decoded = jwt.verify(res.body.accessToken, config.secret, { audience: 'access' });
       expect(decoded.id).toBe(user.id);
     });
 
