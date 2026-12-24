@@ -31,14 +31,7 @@ mongooseim.user_exists = function (req, res, next) {
 
 
 
-	// res.contentType = "text/plain";
-	// console.log('USER_EXIST');
-	// 	console.log(req.url);
-	// 	console.log('user:'+req.query.user);
-	// 	console.log('server:'+req.query.server);
-	// 	console.log('pass:'+req.query.pass);
 
-	//  return res.send(true);
 
 };
 
@@ -75,13 +68,6 @@ mongooseim.check_password = function (req, res, next) {
 			next(err)
 		})
 
-	// res.contentType = "text/plain";
-	// console.log('CHECK_PASSWORD');	
-	// 	console.log(req.url);
-	// 	console.log('user:'+req.query.user);
-	// 	console.log('server:'+req.query.server);
-	// 	console.log('pass:'+req.query.pass);	  
-	//  return res.send(true);
 
 };
 
@@ -116,12 +102,7 @@ mongooseim.get_password = function (req, res, next) {
 		})
 
 
-	// console.log(req.url);
-	// console.log('user:'+req.query.user);
-	// console.log('server:'+req.query.server);
-	// console.log('pass:'+req.query.pass);
 
-	// return res.send('pass')
 
 };
 
@@ -186,7 +167,8 @@ mongooseim.pushnotificationv3 = function (req, res, next) {
 		.then(senderName => {
 			const message = buildFcmMessage({ deviceToken, payload, senderName });
 			if (!message) {
-				console.warn('push: unusable payload', JSON.stringify(payload));
+				// The payload holds the message text: log its shape only.
+				console.warn('push: unusable payload, keys:', Object.keys(payload).join(','));
 				return null;
 			}
 			if (!isFirebaseConfigured()) {

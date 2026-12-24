@@ -9,8 +9,6 @@ module.exports = function (router, controller) {
 
 
   router.get('/xyz', function (req, res, next) {
-    //console.log('OMG:::'+req.session.id);		
-    console.log(req.user);
     return res.json({ message: 'new test and dev route', user: req.user });
   });
 

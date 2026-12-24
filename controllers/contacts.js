@@ -63,8 +63,6 @@ contacts.getProfile = function (req, res, next) {
 
 contacts.getUserProfile = function (req, res, next) {
 
-	console.log('ID: ' + req.body.user_id);
-
 	if (!req.body.user_id) {
 		let err = new Error('Invalid Data');
 		next(err);
@@ -211,8 +209,6 @@ contacts.inviteUser = function (req, res, next) {
 							VAR2: 'https://bit.ly/3dBv6ul'
 						}
 
-						console.log('BODY VAR', bodyvar)
-
 						nodefetch('https://2factor.in/API/V1/19a8cb68-fd88-11e9-9fa5-0200cd936042/ADDON_SERVICES/SEND/TSMS',
 							{
 								method: 'post',
@@ -220,7 +216,8 @@ contacts.inviteUser = function (req, res, next) {
 								headers: { 'cache-control': 'no-cache' },
 							})
 							.then(resp => resp.json())
-							.then(json => console.log(json));
+							.then(json => { if (json.Status !== 'Success') console.warn('2factor invite SMS not sent:', json.Status); })
+							.catch(err => console.error('2factor invite SMS request failed:', err.type || err.code || 'error'));
 
 					})
 					.catch(err => {

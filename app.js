@@ -7,6 +7,7 @@ var JwtStrategy = require('passport-jwt').Strategy
 var ExtractJwt = require('passport-jwt').ExtractJwt
 
 var bodyParser = require('body-parser');
+var { safePath, isDbError, errSummary } = require('./utils/logSafe');
 
 var routes = require('./routes/index');
 var routes_mongooseim = require('./routes/mongooseim')
@@ -55,7 +56,6 @@ passport.deserializeUser(passportUtil.deserializeUser);
 // catch 404 and forward to error handler
 
 app.use(function(req, res, next) {
-  console.log(req.url);
   var err = new Error('Not Found');
   err.status = 404;
   next(err);
@@ -63,10 +63,14 @@ app.use(function(req, res, next) {
 
 
 // error handler
-app.use(function(err, req, res, next) {  
-  res.status(err.status || 500);
-  console.error(err.message);
-  res.json({error: true, message: err.message });
+// Logs and replies never carry the query string, token-like path segments, or a DB error's
+// message (Knex puts the SQL and its bound values in it) - see utils/logSafe.js.
+app.use(function(err, req, res, next) {
+  var status = err.status || 500;
+  res.status(status);
+  if (status !== 404)
+    console.error(`${req.method} ${safePath(req.originalUrl)} -> ${status}: ${errSummary(err)}`);
+  res.json({ error: true, message: isDbError(err) ? 'Internal Server Error' : err.message });
 });
 
 module.exports = app;
