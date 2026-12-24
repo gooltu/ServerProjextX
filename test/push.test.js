@@ -2,7 +2,11 @@
 
 const request = require('./helpers/app');
 const { createTestUser } = require('./helpers/fixtures');
-const firebaseAdminMock = require('firebase-admin');
+const { getMessaging } = require('firebase-admin/messaging');
+const { cert, getApp } = require('firebase-admin/app');
+
+// The shared send() mock from __mocks__/firebase-admin/messaging.js.
+const send = getMessaging().send;
 const { buildFcmMessage, parseSender } = require('../utils/buildFcmMessage');
 
 const SECRET = 'dev-push-secret';
@@ -47,8 +51,8 @@ describe('POST /mongooseim/pushnotification/:secret/v3/notification/:deviceid', 
 
   beforeEach(() => {
     ENV_KEYS.forEach(k => { saved[k] = process.env[k]; process.env[k] = 'x'; });
-    firebaseAdminMock.__mocks.send.mockClear();
-    firebaseAdminMock.__mocks.send.mockResolvedValue('ok');
+    send.mockClear();
+    send.mockResolvedValue('ok');
   });
   afterEach(() => {
     ENV_KEYS.forEach(k => { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; });
@@ -57,7 +61,7 @@ describe('POST /mongooseim/pushnotification/:secret/v3/notification/:deviceid', 
   test('wrong secret is a 404 and sends nothing', async () => {
     const res = await request().post(pushPath('nope', 'tok')).send({ alert: { title: '1@jewelchat.net', body: 'x' } });
     expect(res.status).toBe(404);
-    expect(firebaseAdminMock.__mocks.send).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   test('old unsecured path no longer exists', async () => {
@@ -72,15 +76,19 @@ describe('POST /mongooseim/pushnotification/:secret/v3/notification/:deviceid', 
 
     expect(res.status).toBe(200);
     expect(res.body.error).toBe(false);
-    expect(firebaseAdminMock.__mocks.send).toHaveBeenCalledTimes(1);
-    const sent = firebaseAdminMock.__mocks.send.mock.calls[0][0];
+    expect(send).toHaveBeenCalledTimes(1);
+    const sent = send.mock.calls[0][0];
     expect(sent.token).toBe('device-token-1');
     expect(sent.notification).toEqual({ title: 'Ravi', body: 'hello' });
     expect(sent.data.chatRoomJid).toBe(`${sender.id}@jewelchat.net`);
+
+    // Lazily initialized from the service-account env vars, then sent through that app.
+    expect(cert).toHaveBeenCalledWith({ projectId: 'x', privateKey: 'x', clientEmail: 'x' });
+    expect(getMessaging).toHaveBeenLastCalledWith(getApp());
   });
 
   test('a stale FCM token still answers 200', async () => {
-    firebaseAdminMock.__mocks.send.mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'messaging/registration-token-not-registered' }));
+    send.mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'messaging/registration-token-not-registered' }));
     const res = await request().post(pushPath(SECRET, 'stale')).send({ alert: { title: '5@jewelchat.net', body: 'x' } });
     expect(res.status).toBe(200);
   });
@@ -89,7 +97,7 @@ describe('POST /mongooseim/pushnotification/:secret/v3/notification/:deviceid', 
     ENV_KEYS.forEach(k => delete process.env[k]);
     const res = await request().post(pushPath(SECRET, 'tok')).send({ alert: { title: '5@jewelchat.net', body: 'x' } });
     expect(res.status).toBe(200);
-    expect(firebaseAdminMock.__mocks.send).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

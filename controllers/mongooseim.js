@@ -5,7 +5,8 @@ let config = require('../utils/config');
 let jwt = require('jsonwebtoken');
 
 let crypto = require('crypto');
-let getFirebaseAdmin = require('../utils/firebaseAdmin');
+let { getMessaging } = require('firebase-admin/messaging');
+let getFirebaseApp = require('../utils/firebaseAdmin');
 let { buildFcmMessage, parseSender } = require('../utils/buildFcmMessage');
 
 let mongooseim = module.exports;
@@ -175,7 +176,7 @@ mongooseim.pushnotificationv3 = function (req, res, next) {
 				console.warn('push: Firebase service account not configured, dropping push for', sender.bareJid);
 				return null;
 			}
-			return getFirebaseAdmin().messaging().send(message)
+			return getMessaging(getFirebaseApp()).send(message)
 				.catch(err => {
 					const code = err && (err.code || (err.errorInfo && err.errorInfo.code));
 					if (code === 'messaging/registration-token-not-registered' || code === 'messaging/invalid-registration-token') {

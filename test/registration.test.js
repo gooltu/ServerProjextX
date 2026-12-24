@@ -6,7 +6,8 @@ const { createTestUser } = require('./helpers/fixtures');
 const { mintAccessToken, mintRefreshToken } = require('./helpers/auth');
 const { pollUntil } = require('./helpers/poll');
 const config = require('../utils/config');
-const firebaseAdminMock = require('firebase-admin');
+// The shared verifyToken() mock from __mocks__/firebase-admin/app-check.js.
+const { verifyToken } = require('firebase-admin/app-check').getAppCheck();
 
 describe('registration / auth flow', () => {
 
@@ -293,7 +294,7 @@ describe('registration / auth flow', () => {
 
     afterEach(() => {
       config.appCheckEnabled = false;
-      firebaseAdminMock.__mocks.verifyToken.mockReset().mockResolvedValue({ appId: 'mock-app-id' });
+      verifyToken.mockReset().mockResolvedValue({ appId: 'mock-app-id' });
     });
 
     test('disabled (default): request succeeds with no X-Firebase-AppCheck header at all', async () => {
@@ -321,11 +322,12 @@ describe('registration / auth flow', () => {
         .send({ phone: '919000000603' });
 
       expect(res.body.error).toBe(false);
+      expect(verifyToken).toHaveBeenCalledWith('some-valid-looking-token');
     });
 
     test('enabled + a token that fails verification is rejected with 403', async () => {
       config.appCheckEnabled = true;
-      firebaseAdminMock.__mocks.verifyToken.mockRejectedValueOnce(new Error('invalid'));
+      verifyToken.mockRejectedValueOnce(new Error('invalid'));
 
       const res = await request().post('/registerPhoneNumber')
         .set('X-Firebase-AppCheck', 'some-bad-token')

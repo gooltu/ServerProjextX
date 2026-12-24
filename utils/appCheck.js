@@ -1,6 +1,7 @@
 'use strict';
 
-let getFirebaseAdmin = require('./firebaseAdmin');
+let { getAppCheck } = require('firebase-admin/app-check');
+let getFirebaseApp = require('./firebaseAdmin');
 let config = require('./config');
 
 module.exports = function requireAppCheck(req, res, next) {
@@ -16,9 +17,7 @@ module.exports = function requireAppCheck(req, res, next) {
     return next(err);
   }
 
-  let admin = getFirebaseAdmin();
-
-  admin.appCheck().verifyToken(token)
+  getAppCheck(getFirebaseApp()).verifyToken(token)
     .then(() => next())
     .catch(() => {
       let err = new Error('Invalid App Check token');
