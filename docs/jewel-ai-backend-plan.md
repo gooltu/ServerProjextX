@@ -115,7 +115,6 @@ New files (all CommonJS, same style as the rest):
 | `scripts/ai-expire.js` | Cron: writes `expire` ledger rows for lots past expiry, and releases stale holds. |
 | `scripts/ai-cost-report.js` | Cost per model and per purpose, in $ and ₹, to tune gift sizes. |
 | `scripts/ai-gateway-check.js` | Cron: reads `GET /credits` balance and alerts when low. Also a manual smoke test against a real key. |
-| later: `utils/playSubscriptions.js` | Play subscriptions (§8). |
 
 ---
 
@@ -208,7 +207,7 @@ ai_credit_lots
   units_granted    int
   units_left       int           ≥ 0
   expires_at       datetime
-  source           varchar(16)   gift | subscription | admin | promo | refund_grant
+  source           varchar(16)   gift | purchase | admin | promo
   source_ref       varchar(128)  gift redeem id, Play orderId, adminlogs id …
   created_at       timestamp
   unique (source, source_ref, model_key)          ← makes every grant idempotent
@@ -268,7 +267,7 @@ redeem calls `aiCredits.grant()` and never writes the tables itself (§6.4).
 - `release(requestId, status)` covers failure, cancel and hold expiry. It adds `units` back to the
   **same lot**, even if that lot expired meanwhile (expiry then sweeps it), and writes a `refund`
   ledger row. It's idempotent: it only acts on `held`/`running` rows.
-- `revoke(source, sourceRef)` covers subscription refunds: `units_left → 0` on those lots, plus a
+- `revoke(source, sourceRef)` covers refunded pack purchases: `units_left → 0` on those lots, plus a
   `revoke` row.
 - `expire()` (cron) finds lots with `expires_at ≤ now AND units_left > 0`, writes an `expire` row,
   and sets `units_left = 0`. Balances already ignore expired lots, so the cron only keeps history
@@ -464,44 +463,76 @@ check it through `GET /ai/verify`. Not in v1.
 
 ---
 
-## 8. Subscriptions (phase 2b, after the legal/Play policy check)
+## 8. AI packs: buying answers, images and videos (phase 2b, after the legal/Play policy check)
 
-- Products: Play **auto-renewing subscriptions**, one per model, e.g. `jewelai_llama_plus_monthly`
-  ("Llama Plus", ₹149/month = 1,000 Llama answers every month). They go in a new
-  `utils/subscriptionCatalog.js` (`productId → { modelKey, unitsPerPeriod }`), separate from
-  `iapCatalog.js` (consumables).
-- Verify: `POST /iap/google/subscriptions/verify { productId, purchaseToken }` → androidpublisher
-  `purchases.subscriptionsv2.get` (a new function in `utils/googlePlay.js`) → check
-  `obfuscatedExternalAccountId`, `subscriptionState`, `lineItems[].expiryTime` → upsert
-  `play_subscriptions` → `aiCredits.grant` one lot for the current period
-  (`source: 'subscription'`, `sourceRef: latestOrderId`, `expiresAt: expiryTime` + 1 day grace) →
-  **acknowledge** (subscriptions are acknowledged, not consumed, within 3 days, or Play refunds).
-- RTDN: extend `iap.rtdn` (today it ignores `subscriptionNotification`):
-  - `SUBSCRIPTION_PURCHASED`/`RENEWED`/`RECOVERED`/`RESTARTED` → re-fetch, then grant the new
-    period's lot. It's keyed by the new orderId (`GPA…..0`, `..1`, …), so it's idempotent.
-  - `CANCELED` → nothing (it runs to period end).
-  - `ON_HOLD`/`PAUSED`/`EXPIRED` → no new grants.
-  - `REVOKED` and voided subscription purchases → `aiCredits.revoke('subscription', orderId)`.
-  - Upgrades/downgrades use `linkedPurchaseToken`: retire the old row.
-- `play_subscriptions` table: `id, user_id, product_id, token_hash (unique), purchase_token,
-  linked_token_hash, state, current_period_end, latest_order_id, auto_renewing, acknowledged_at,
-  created_at, updated_at`. Add it to `USER_ID_TABLES`.
-- `scripts/play-reconcile.js` also re-checks active subscriptions whose period has rolled over
-  without an RTDN, and retries acknowledgements.
-- **Money check** (₹149 gross → ₹126 after 18% GST → about ₹107 after Google's 15%):
+Decision (2026-12-28): users **buy one-time packs**, for example "200 Llama answers" or "200 FLUX
+images", instead of subscribing. Subscriptions are left for later, and only if users ask for them.
 
-  | Plan | Units | Worst-case cost (₹120/$) | Typical cost (≈1.5k in / 400 out) |
-  |---|---|---|---|
-  | Llama Plus ₹149 (3.3 70B) | 1,000 answers | ₹86 | ≈ ₹33 |
-  | Claude Plus ₹149 (Haiku 5.5) | 500 answers | ₹54 | ≈ ₹21 |
-  | Claude Sonnet Plus ₹149 | **40** answers | ₹86 | ≈ ₹30 |
-  | Gemini Pro Plus ₹149 (4 Carbon) | **20** answers | ₹86 | ≈ ₹30 |
+Why packs:
+- They reuse the Play flow that already works for consumables: `iapCatalog.js` →
+  `creditPurchase` → server-side consume → `revokePurchase` on a void, plus `play-reconcile.js`.
+  Subscriptions would need new code for their states, acknowledgement, plan changes, monthly grants
+  and a `play_subscriptions` table.
+- Every sale has a known worst-case cost, fixed before it's sold.
+- Small one-time UPI payments suit the market.
+- Refunds take back unspent units through the path diamonds already use.
+- It sells the AI usage directly, not a currency for winning gifts, which is simpler for Play
+  review.
 
-  So Smart subscriptions on the top models must be 20–50× smaller than Fast ones. The cheap closed
-  models (Haiku 5.5, GPT-6 Luna) can be sized like Fast ones.
-- Reset/deletion: account deletion removes the lots (the user asked for it). **Admin reset would
-  wipe a paying subscriber's lots.** I recommend reset keeps `source = 'subscription'` lots (open
-  question 8).
+### 8.1 Catalog
+- The AI packs go into `utils/iapCatalog.js` as more consumables, one or two per model, e.g.
+  `ai_llama_200: { ai: { modelKey: 'llama', units: 200 } }` and
+  `ai_flux_200: { ai: { modelKey: 'flux', units: 200 } }`. Audio packs are stored in seconds
+  (`units: 1800` = 30 minutes).
+- Each `ai` grant's `modelKey` must exist in `aiCatalog`. A test checks this. A pack whose model is
+  disabled is left out of `GET /iap/products`, and verify still credits it if it was already bought.
+- Product ids must match Play Console and the app's `purchaseCatalog.ts`, like today.
+
+### 8.2 Flow (changes to `utils/playPurchases.js`)
+- `applyGrant`: for an `ai` grant key, call
+  `aiCredits.grant(trx, userId, { modelKey, units: units × quantity, expiresAt, source: 'purchase', sourceRef: orderId || token_hash })`
+  in the **same transaction** as the `iap_purchases` insert. Diamond and coin grants are unchanged.
+- **Expiry of bought units: 12 months** from purchase (`AI_PURCHASE_VALID_DAYS`, default 365).
+  Gift lots expire sooner, so Auto's soonest-expiry-first rule spends free units before paid
+  ones.
+- `getBalances` also returns `aiBalances` (the `/ai/wallet` shape), so the verify response refreshes
+  the wallet in one call.
+- `revokePurchase`: for an `ai` grant, call `aiCredits.revoke('purchase', sourceRef)`. This sets the
+  lot's `units_left` to 0 and writes a `revoke` ledger row. Units already spent go into
+  `revoke_shortfall`, the same as diamonds.
+- RTDN, reconcile and `/iap/purchases` history need no new code. They already handle any consumable
+  in the catalog. The history row shows the `ai` grant, and the app formats it ("200 Llama
+  answers").
+
+### 8.3 Pricing rule
+You keep about **72% of the price**: ÷1.18 for GST, then ×0.85 for Google. So that no pack loses
+money even when every unit is used at the worst case: `units ≤ price × 0.72 ÷ worst-case cost per unit`.
+
+| Pack | Worst-case cost per unit (₹120/$) | Example | Worst case for the whole pack vs what you keep |
+|---|---|---|---|
+| Llama (3.3 70B) | ₹0.086 | ₹29 → 200 answers | ₹17 vs ₹21 |
+| DeepSeek | ₹0.065 | ₹29 → 300 answers | ₹19.5 vs ₹21 |
+| Claude (Haiku 5.5) / GPT (6 Luna) | ₹0.11 | ₹29 → 150 answers | ₹16.5 vs ₹21 |
+| Gemini (3.1 Flash Lite) | ₹0.30 | ₹29 → 60 answers | ₹18 vs ₹21 |
+| Claude Sonnet | ₹2.16 | ₹49 → 15 answers | ₹32 vs ₹35 |
+| FLUX | ≈₹0.06 | ₹19 → 200 images | ₹12 vs ₹13.7 |
+| Wan | ≈₹20 | ₹49 → 1 video; ₹99 → 3 | ₹20 vs ₹35; ₹60 vs ₹71 |
+| Veo | ≈₹150 | don't sell, or ₹249 → 1 | ₹150 vs ₹179 |
+| Audio (Whisper/Kokoro/Bulbul) | read dashboard | set after phase 3 cost data | — |
+
+Typical answers cost about a third of the worst case, so the real margin is much larger. Re-run
+`ai-cost-report.js` before changing pack sizes.
+
+### 8.4 Reset and deletion
+- Account deletion removes all lots, as the user asked.
+- **Admin reset keeps `source = 'purchase'` lots** (recommended, open question 8), so paid units
+  survive a game reset. Gift and admin lots are cleared.
+
+### 8.5 Subscriptions later (not planned now)
+If they're ever added, they sit on top of packs: Play auto-renewing products, the
+`subscriptionsv2.get` + acknowledge flow, a `play_subscriptions` table, and handling
+`subscriptionNotification` in RTDN to grant one lot per renewal order. The money rule in §8.3
+applies to each month.
 
 ---
 
@@ -514,7 +545,7 @@ check it through `GET /ai/verify`. Not in v1.
 - `express-rate-limit` keyed by `req.user.id` on `/ai/chat` and media: 6 a minute, 120 an hour
   (in memory, per instance, which is good enough as a second layer). Group holds: 3 a minute.
 - Daily ceiling per user per kind (e.g. 300 answers) from the ledger. It's a safety net for scripted
-  abuse of a large subscription balance, and env-tunable.
+  abuse of a large purchased balance, and env-tunable.
 - App Check on `/ai/*` once `APP_CHECK_ENABLED` is on, so a stolen JWT alone can't drive the API from
   a script.
 - Balances are the real limit: nobody spends more than they won or bought.
@@ -599,8 +630,7 @@ raise before launch if we expect more than about 50 concurrent askers.
 2. `2027…_jewel_ai.js`: `ai_credit_lots`, `ai_credit_ledger`, `ai_requests` (FK `user_id →
    jcusers.id`, with no FKs between these three, so `deleteUser`'s per-table delete order doesn't
    matter).
-3. (phase 2b) `2027…_play_subscriptions.js`: `play_subscriptions`.
-4. (if the admin console needs runtime switches) `ai_settings (key, value_json, updated_by,
+3. (if the admin console needs runtime switches) `ai_settings (key, value_json, updated_by,
    updated_at)`.
 
 Same commit as each migration: add the tables to `USER_ID_TABLES` (deletion + reset) and to
@@ -620,6 +650,7 @@ Same commit as each migration: add the tables to `USER_ID_TABLES` (deletion + re
 | `AI_MAX_INFLIGHT` | Global concurrent answers per instance | 16 |
 | `AI_DISABLED_MODELS` | Comma list of catalog keys turned off | none |
 | `AI_INR_PER_USD` | Reporting rate | 120 |
+| `AI_PURCHASE_VALID_DAYS` | Expiry of units bought in packs | 365 |
 | `AI_LOW_BALANCE_INR` | Alert threshold for `ai-gateway-check.js` | no alert |
 
 ### 11.3 Tests (Jest + supertest, real test DB, as today)
@@ -638,8 +669,9 @@ Same commit as each migration: add the tables to `USER_ID_TABLES` (deletion + re
 - `test/aiHolds.test.js`: hold, answer, cancel, expiry, another user's `holdId` → 404.
 - Extend `test/deletion.test.js` and `test/reset.test.js` for the new tables, and the gift redeem
   tests for `ai_credit` grants.
-- Phase 2b: `test/playSubscriptions.test.js` mirroring `iap.test.js` (verify, RTDN renew, revoke,
-  acknowledge retry).
+- Phase 2b: extend `test/iap.test.js` for AI packs: verify grants a lot, a repeat verify is
+  idempotent, a void revokes unspent units and records the shortfall, every pack's `modelKey` is in
+  `aiCatalog`, and reset keeps purchased lots.
 - Not in CI: `node scripts/ai-gateway-check.js --smoke` sends one tiny request per enabled catalog
   model with a real key, to catch dead ids, zero-retention 403s and price-guard 404s before release.
 
@@ -653,7 +685,7 @@ Same commit as each migration: add the tables to `USER_ID_TABLES` (deletion + re
 | **1. Text chat, 2 Fast models** | `llama` + `deepseek`. Gateway (RapidRouter only), catalog, lots/ledger/requests, `/ai/models`, `/ai/wallet`(+history), `/ai/chat` for `thread`/`private_ask`/`catch_up`/`group_ask`, holds, gift grants via the game-tab redeem, admin grant, expire/cost/gateway-check scripts, deletion/reset. Behind `AI_ENABLED`, internal testers first. | Game-tab redeem with `kind = ai_credit`; app chat UI with streaming |
 | 1b | `sarvam` for Indic; OpenRouter fallback for chat; webhook receiver | Phase 1 cost data |
 | **2. Smart chat** | `claude` (Haiku 5.5), `gpt` (GPT-6 Luna), `gemini` (Flash Lite) as gifts | Cost report from phase 1 |
-| 2b. Subscriptions | Play subscriptions, RTDN, reconcile; Llama Plus first | Play policy + legal check |
+| 2b. AI packs | One-time Play packs per model (answers/images/videos) via the existing IAP flow; Llama + FLUX first | Play policy + legal check; Play Console products |
 | **3. Images + audio** | FLUX, Whisper, Kokoro/Bulbul; S3 handoff | Phase 1 stable |
 | **4. Video** | Async jobs; Wan/LTX first; Veo only as rare, tiny gifts | Real per-clip prices from the dashboard |
 
@@ -675,7 +707,8 @@ Same commit as each migration: add the tables to `USER_ID_TABLES` (deletion + re
    cloud backup of AI threads (which means storing prompts)?
 7. **Groups:** may any member use catch-up / ＠Jewel AI on a group's messages, or should groups have
    an "Allow Jewel AI" switch (admin-controlled)? It affects the privacy policy wording.
-8. **Admin reset vs subscriptions:** should a reset keep paid subscription lots? (Recommended: yes.)
+8. **Admin reset vs packs:** should a reset keep purchased lots? (Recommended: yes.) Is 12 months
+   the right expiry for bought units, or should they never expire?
 9. **Reporting bad answers:** do you want a report flow? We store no text, so the reporter would
    have to include it.
 10. **GST:** is the business GST-registered (claims the 18% on top-ups)? It moves the planning rate
