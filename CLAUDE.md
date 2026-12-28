@@ -175,4 +175,15 @@ Players spend AI units won as gifts on answers from models called through RapidR
   - `scripts/ai-gateway-check.js [--smoke]` checks the RapidRouter balance (`AI_LOW_BALANCE_INR`) and sends one tiny answer per enabled model.
 - The AI tables are in `USER_ID_TABLES`, so deletion and reset clear them. Tests: `test/ai*.test.js` (the gateway is mocked; `routes/ai.js` `resetRateLimits()` is for tests).
 
+## Game tab gifts (currency packs, story cards, AI credits)
+
+The Game tab's "Win gifts" reuse `gifttasks`/`gifttaskdetails` with a `kind` (migration `20261229120000_gift_kinds.js`). `physical` is the legacy weekly product gift, listed only by the old `/getGiftTasks` (old apps). The new kinds are `currency`, `story_card` and `ai_credit`; their `reward` JSON shapes are validated in `utils/giftCatalog.js`.
+- New kinds use a fixed `min_level`, not the weekly target (`plus_level`). `total_qty`/`current_qty` NULL means unlimited stock. `repeatable` false allows one win ever; `weekly_cap` limits wins in any 7 days.
+- **Catalog:** `GET /gifts/catalog` (JWT) lists every enabled new-kind gift by priority with `requirements`, `available`, `inStock`, `wins`/`winsThisWeek`, and for story cards the caller's `owned` and `setOwnedCount`.
+- **Available:** currency and story cards always. An AI gift only while `AI_ENABLED` is on and its `reward.modelId` is enabled in `utils/aiCatalog.js`; otherwise the app shows "Coming soon".
+- **Redeem:** `POST /gifts/redeem { giftId, requestId }` (`controllers/gifts.js`). One transaction locks the gift and the user's jewels, checks level, stock, caps and jewels, spends them (logging diamond/coin spends), then credits: `jewels` + `diamondlog`/`coinlog` for currency, a `user_cards` row for a story card, and `aiCredits.grant` (source `gift`, minutes × 60 for audio) for AI. A `gift_redemptions` row is unique on `(user_id, request_id)`, so a retried `requestId` returns the first result (`replay: true`) and never spends twice. Errors carry a `code`: `level_too_low` 403, `missing_jewels`/`sold_out`/`already_won`/`weekly_limit`/`not_available`/`request_reused` 409.
+- **Amount wording:** AI amounts count answers, images, videos or minutes (the unit follows the modality); never "credits".
+- **Admin:** `POST/PUT /admin/gifts` take `kind`, `reward`, `min_level`, `about`, `repeatable`, `weekly_cap`, `more_offer`. A gift's kind can't change; `expected_current_qty` is null for unlimited stock.
+- `gift_redemptions` and `user_cards` are in `USER_ID_TABLES`.
+
 Public legal pages are `GET /privacy`, `/terms` and `/legal.css` (`public/`). The policy text is a draft and needs legal review.

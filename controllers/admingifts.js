@@ -4,9 +4,11 @@ let crypto = require('crypto');
 let knex = require('../db/knex');
 let { PutObjectCommand } = require('@aws-sdk/client-s3');
 let { s3, BUCKET, GIFT_IMAGE_PREFIX, GIFT_IMAGE_NAME_RE } = require('../utils/s3');
+let { KINDS, normalizeReward, normalizeMoreOffer, parseJson } = require('../utils/giftCatalog');
 
 // Admin setup of the gift catalog the game section shows (tasksgift.getGiftTasks lists enabled
-// gifttasks by priority; redeemGiftTask spends the gifttaskdetails jewels). Product gifts only:
+// gifttasks by priority; redeemGiftTask spends the gifttaskdetails jewels), and of the Game
+// tab's new kinds (currency, story_card, ai_credit; controllers/gifts.js). Legacy product gifts:
 // cash gifts pay out through wallet.js, which is slated for removal, so existing cash gifts can
 // only be enabled/disabled here. Gifts are never deleted - gifttaskusers references them.
 
@@ -17,6 +19,8 @@ const MAX_PLUS_LEVEL = 1000;
 const MAX_PRIORITY = 100000;
 const MAX_JEWEL_COUNT = 100000;
 const MAX_PRODUCT_VALUE = 10000000;
+const MAX_MIN_LEVEL = 1000;
+const MAX_WEEKLY_CAP = 1000;
 
 // jeweltype 2 ("referred user") is a referral marker, not a jewel players collect, so it
 // can't be a gift requirement. Diamonds (0) and coins (1) live in the jewels table like the
@@ -28,7 +32,8 @@ const GIFT_IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp'
 
 // Columns returned to the admin app and written by create/update.
 const GIFT_COLUMNS = ['id', 'priority', 'enabled', 'cash', 'productname', 'productdetail', 'product_pic',
-  'productlinks', 'money', 'product_value', 'total_qty', 'current_qty', 'plus_level', 'created_at'];
+  'productlinks', 'money', 'product_value', 'total_qty', 'current_qty', 'plus_level', 'created_at',
+  'kind', 'min_level', 'reward', 'about', 'repeatable', 'weekly_cap', 'more_offer'];
 
 
 function badRequest(res, message) {
@@ -65,6 +70,109 @@ function optionalText(v, max, field) {
 // Jeweltype existence is checked separately (needs the DB).
 function normalizeGift(body) {
   body = body || {};
+  let kind = body.kind === undefined ? 'physical' : body.kind;
+  if (!KINDS.includes(kind))
+    return { message: `kind must be one of ${KINDS.join(', ')}` };
+  let result = kind === 'physical' ? normalizePhysical(body) : normalizeNewKind(kind, body);
+  if (result.message) return result;
+  let jewelsResult = normalizeJewels(body.jewels);
+  if (jewelsResult.message) return jewelsResult;
+  return { gift: { ...result.gift, kind }, jewels: jewelsResult.jewels };
+}
+
+function defaultName(kind, reward) {
+  if (kind === 'currency')
+    return `${reward.amount} ${reward.currency === 'diamond' ? 'diamonds' : 'coins'}`;
+  return reward.name;
+}
+
+// currency / story_card / ai_credit: a fixed min_level, a reward, unlimited stock unless set.
+function normalizeNewKind(kind, body) {
+  let { reward, message } = normalizeReward(kind, body.reward);
+  if (message) return { message };
+
+  let productname = typeof body.productname === 'string' && body.productname.trim() ? body.productname.trim() : defaultName(kind, reward);
+  if (productname.length > 255)
+    return { message: 'productname must be at most 255 characters' };
+
+  let pic = null;
+  if (body.product_pic !== undefined && body.product_pic !== null && body.product_pic !== '') {
+    let url = null;
+    try { url = new URL(body.product_pic); } catch (e) { /* invalid */ }
+    if (typeof body.product_pic !== 'string' || !url || !isValidPicUrl(url) || body.product_pic.length > 255)
+      return { message: 'product_pic must be an https URL (at most 255 characters)' };
+    pic = body.product_pic;
+  }
+
+  let about = optionalText(body.about, 1500, 'about');
+  if (about.message) return about;
+  let more = normalizeMoreOffer(body.more_offer);
+  if (more.message) return more;
+
+  if (!isIntIn(body.min_level, 0, MAX_MIN_LEVEL))
+    return { message: `min_level must be an integer from 0 to ${MAX_MIN_LEVEL}` };
+  if (!isIntIn(body.priority, 0, MAX_PRIORITY))
+    return { message: `priority must be an integer from 0 to ${MAX_PRIORITY}` };
+  if (typeof body.enabled !== 'boolean')
+    return { message: 'enabled must be a boolean' };
+  let repeatable = body.repeatable === undefined ? true : body.repeatable;
+  if (typeof repeatable !== 'boolean')
+    return { message: 'repeatable must be a boolean' };
+  let weeklyCap = body.weekly_cap === undefined ? null : body.weekly_cap;
+  if (weeklyCap !== null && !isIntIn(weeklyCap, 1, MAX_WEEKLY_CAP))
+    return { message: `weekly_cap must be null or an integer from 1 to ${MAX_WEEKLY_CAP}` };
+
+  // Stock: both null (unlimited) or both set.
+  let total = body.total_qty === undefined ? null : body.total_qty;
+  let current = body.current_qty === undefined ? null : body.current_qty;
+  if ((total === null) !== (current === null))
+    return { message: 'total_qty and current_qty must both be set, or both null for unlimited' };
+  if (total !== null && (!isIntIn(total, 1, MAX_QTY) || !isIntIn(current, 0, total)))
+    return { message: `total_qty must be from 1 to ${MAX_QTY} and current_qty from 0 to total_qty` };
+
+  return {
+    gift: {
+      productname,
+      product_pic: pic,
+      productdetail: null,
+      productlinks: null,
+      product_value: null,
+      plus_level: null,
+      priority: body.priority,
+      enabled: body.enabled,
+      min_level: body.min_level,
+      reward: JSON.stringify(reward),
+      about: about.value,
+      repeatable,
+      weekly_cap: weeklyCap,
+      more_offer: more.value === null ? null : JSON.stringify(more.value),
+      total_qty: total,
+      current_qty: current
+    }
+  };
+}
+
+function normalizeJewels(list) {
+  // A redeem finds nothing to check (old redeemGiftTask rejects as "Invalid Task") without requirements.
+  if (!Array.isArray(list) || list.length === 0)
+    return { message: 'jewels must be a non-empty array' };
+  let seen = new Set();
+  let jewels = [];
+  for (let i = 0; i < list.length; i++) {
+    let j = list[i] || {};
+    if (!Number.isInteger(j.jeweltype_id) || j.jeweltype_id < 0)
+      return { message: `jewels[${i}].jeweltype_id must be a non-negative integer` };
+    if (!isIntIn(j.count, 1, MAX_JEWEL_COUNT))
+      return { message: `jewels[${i}].count must be an integer from 1 to ${MAX_JEWEL_COUNT}` };
+    if (seen.has(j.jeweltype_id))
+      return { message: `jewels[${i}].jeweltype_id ${j.jeweltype_id} is listed twice` };
+    seen.add(j.jeweltype_id);
+    jewels.push({ jeweltype_id: j.jeweltype_id, count: j.count });
+  }
+  return { jewels };
+}
+
+function normalizePhysical(body) {
 
   let productname = typeof body.productname === 'string' ? body.productname.trim() : '';
   if (!productname || productname.length > 255)
@@ -100,23 +208,6 @@ function normalizeGift(body) {
   if (typeof body.enabled !== 'boolean')
     return { message: 'enabled must be a boolean' };
 
-  // redeemGiftTask finds nothing to check (and rejects as "Invalid Task") without requirements.
-  if (!Array.isArray(body.jewels) || body.jewels.length === 0)
-    return { message: 'jewels must be a non-empty array' };
-  let seen = new Set();
-  let jewels = [];
-  for (let i = 0; i < body.jewels.length; i++) {
-    let j = body.jewels[i] || {};
-    if (!Number.isInteger(j.jeweltype_id) || j.jeweltype_id < 0)
-      return { message: `jewels[${i}].jeweltype_id must be a non-negative integer` };
-    if (!isIntIn(j.count, 1, MAX_JEWEL_COUNT))
-      return { message: `jewels[${i}].count must be an integer from 1 to ${MAX_JEWEL_COUNT}` };
-    if (seen.has(j.jeweltype_id))
-      return { message: `jewels[${i}].jeweltype_id ${j.jeweltype_id} is listed twice` };
-    seen.add(j.jeweltype_id);
-    jewels.push({ jeweltype_id: j.jeweltype_id, count: j.count });
-  }
-
   let gift = {
     productname,
     product_pic: pic,
@@ -129,7 +220,7 @@ function normalizeGift(body) {
     current_qty: body.current_qty,
     enabled: body.enabled
   };
-  return { gift, jewels };
+  return { gift };
 }
 
 async function findMissingJeweltypes(jewels) {
@@ -145,6 +236,9 @@ function toApi(row, jewels) {
     cash: !!row.cash,
     money: Number(row.money || 0),
     product_value: row.product_value === null ? null : Number(row.product_value),
+    repeatable: !!row.repeatable,
+    reward: parseJson(row.reward),
+    more_offer: parseJson(row.more_offer),
     jewels: jewels || []
   };
 }
@@ -272,9 +366,10 @@ admingifts.updateGift = async function (req, res, next) {
     let { gift, jewels, message } = normalizeGift(req.body);
     if (message)
       return badRequest(res, message);
+    // null for a gift with unlimited stock.
     let expected = req.body.expected_current_qty;
-    if (!Number.isInteger(expected))
-      return badRequest(res, 'expected_current_qty must be an integer');
+    if (!Number.isInteger(expected) && expected !== null)
+      return badRequest(res, 'expected_current_qty must be an integer, or null for unlimited stock');
 
     let missing = await findMissingJeweltypes(jewels);
     if (missing.length > 0)
@@ -282,11 +377,13 @@ admingifts.updateGift = async function (req, res, next) {
 
     try {
       let updated = await knex.transaction(async trx => {
-        let row = await trx('gifttasks').where({ id }).forUpdate().first('id', 'cash', 'current_qty');
+        let row = await trx('gifttasks').where({ id }).forUpdate().first('id', 'cash', 'current_qty', 'kind');
         if (!row)
           throw new GiftRejected(404, 'Gift not found');
         if (row.cash)
           throw new GiftRejected(400, 'Cash gifts can only be enabled or disabled');
+        if (row.kind !== gift.kind)
+          throw new GiftRejected(400, 'A gift\'s kind can\'t be changed');
 
         let [before] = await loadGifts(trx, [id]);
         if (row.current_qty !== expected)

@@ -8,6 +8,7 @@ var controllers = module.exports = {
   game :  require('./game'),
   tasksgame :  require('./tasksgame'),
   tasksgift : require('./tasksgift'),
+  gifts : require('./gifts'),
   achievements : require('./achievements'),
   factory : require('./factory'),
   wallet :  require('./wallet'),

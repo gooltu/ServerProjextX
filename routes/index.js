@@ -100,6 +100,9 @@ router.post('/getGiftTasks', passport.authenticate('jwt', { session: false }), c
 router.post('/getGiftTasksElements', passport.authenticate('jwt', { session: false }), requireScalar('gifttask_id'), controller.tasksgift.getGiftTasksElements);
 router.post('/getGiftTaskLevel', passport.authenticate('jwt', { session: false }), requireScalar('gifttask_id'), controller.tasksgift.getGiftTaskLevel);
 router.post('/redeemGiftTask', passport.authenticate('jwt', { session: false }), requireScalar('id', 'gifttask_id'), controller.tasksgift.redeemGiftTask);
+// Game tab gifts (controllers/gifts.js): currency packs, story cards, AI credits.
+router.get('/gifts/catalog', passport.authenticate('jwt', { session: false }), controller.gifts.getCatalog);
+router.post('/gifts/redeem', passport.authenticate('jwt', { session: false }), controller.gifts.redeem);
 router.post('/checkGiftTaskCompletion', passport.authenticate('jwt', { session: false }), requireScalar('id', 'gifttask_id'), controller.tasksgift.checkGiftTaskCompletion);
 
 

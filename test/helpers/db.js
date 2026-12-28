@@ -29,6 +29,8 @@ const MUTABLE_TABLES = [
   'walletlog',
   'allgifts',
   'iap_purchases',
+  'gift_redemptions',
+  'user_cards',
   'ai_credit_lots',
   'ai_credit_ledger',
   'ai_requests'
