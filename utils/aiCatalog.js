@@ -1,0 +1,58 @@
+'use strict';
+
+// Jewel AI model catalog (docs/jewel-ai-backend-plan.md §2). The key is what the app, gifts and
+// credit lots use. The gateway ids behind it may change without touching anyone's balance;
+// changing what a key *means* (a different class of model) gets a new key instead.
+//
+// tier: fast = open weights (Auto may spend it), smart = closed (only when the user picks it).
+// unit: answer | image | video | second (audio, shown as minutes).
+// caps: per-request limits that bound the worst-case cost of one unit.
+// priceGuard: USD per 1M tokens, sent as provider.max_price so a dearer route is never used.
+// expectedUsd: list price per 1M tokens, used to estimate a cancelled stream's cost.
+
+let config = require('./config');
+
+const CHAT_CAPS = Object.freeze({ maxInputTokens: 4000, maxOutputTokens: 1000 });
+
+const MODELS = Object.freeze({
+	llama: Object.freeze({
+		key: 'llama', name: 'Llama', maker: 'Meta', kind: 'chat', tier: 'fast', unit: 'answer',
+		ids: Object.freeze({ rapidrouter: 'meta-llama/llama-3.3-70b-instruct', openrouter: 'meta-llama/llama-3.3-70b-instruct' }),
+		caps: CHAT_CAPS,
+		priceGuard: Object.freeze({ prompt: 0.15, completion: 0.5 }),
+		expectedUsd: Object.freeze({ in: 0.10, out: 0.32 }),
+		enabled: true
+	}),
+	deepseek: Object.freeze({
+		key: 'deepseek', name: 'DeepSeek', maker: 'DeepSeek', kind: 'chat', tier: 'fast', unit: 'answer',
+		ids: Object.freeze({ rapidrouter: 'deepseek/deepseek-v4-flash', openrouter: 'deepseek/deepseek-v4-flash' }),
+		caps: CHAT_CAPS,
+		priceGuard: Object.freeze({ prompt: 0.15, completion: 0.3 }),
+		expectedUsd: Object.freeze({ in: 0.09, out: 0.18 }),
+		enabled: true
+	})
+});
+
+function getModel(key) {
+	return typeof key === 'string' && Object.prototype.hasOwnProperty.call(MODELS, key) ? MODELS[key] : null;
+}
+
+function disabledKeys() {
+	return new Set(String(config.aiDisabledModels || '').split(',').map(s => s.trim()).filter(Boolean));
+}
+
+// Enabled in code and not switched off by AI_DISABLED_MODELS.
+function isAvailable(key) {
+	let m = getModel(key);
+	return Boolean(m && m.enabled && !disabledKeys().has(key));
+}
+
+// What the app may see: no gateway ids, no prices.
+function publicList() {
+	return Object.values(MODELS).map(m => ({
+		key: m.key, name: m.name, maker: m.maker, kind: m.kind, tier: m.tier, unit: m.unit,
+		available: isAvailable(m.key)
+	}));
+}
+
+module.exports = { MODELS, getModel, isAvailable, publicList };

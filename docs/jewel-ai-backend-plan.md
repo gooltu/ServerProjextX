@@ -1,6 +1,6 @@
 # Jewel AI: backend plan (ServerProjextX)
 
-Status: **plan only, waiting for the go-ahead. No code has been written.**
+Status: **phase 1 (text chat on Llama + DeepSeek, wallet, holds, admin grants) is built**. See CLAUDE.md "Jewel AI". Not yet done: the gift-redeem hook (it waits for the game-tab `kind = 'ai_credit'` work), the RapidRouter webhook receiver and the OpenRouter fallback (phase 1b). Open questions in §13 used the recommended defaults: Llama + DeepSeek, cancel refunded only before ~200 tokens, device-only threads.
 Date: 2026-12-28. Scope: ServerProjextX only. The app's Game tab redesign is planned separately
 (`game-tab-implementation-plan.md` in the shared session notes); section 6.4 says how the two meet.
 

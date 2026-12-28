@@ -12,6 +12,7 @@ var { safePath, isDbError, errSummary } = require('./utils/logSafe');
 var routes = require('./routes/index');
 var routes_mongooseim = require('./routes/mongooseim')
 var routes_admin = require('./routes/admin');
+var routes_ai = require('./routes/ai');
 
 var app = express();
 app.disable('x-powered-by');
@@ -32,6 +33,7 @@ app.use(passport.initialize());
 app.use('/', routes);
 app.use('/mongooseim/', routes_mongooseim);
 app.use('/admin/', routes_admin);
+app.use('/ai/', routes_ai);
 
 var passportUtil = require('./utils/passport');
 

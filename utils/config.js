@@ -59,3 +59,18 @@ config.playRtdnSecret = process.env.PLAY_RTDN_SECRET || (config.env === 'product
 // goes in the request URL path, so never log those URLs. Unset = SMS sends are skipped
 // with a warning.
 config.twoFactorApiKey = process.env.TWOFACTOR_API_KEY || null;
+
+// Jewel AI (utils/aiGateway.js, CLAUDE.md "Jewel AI"). The gateway keys never leave the server.
+// AI_ENABLED must be "true" for /ai/* to answer (503 otherwise). Keys are per tier, so a cap or
+// leak on one can't drain the others. AI_USER_HASH_SECRET makes the anonymous `user` value sent
+// to the gateway; without it in production, /ai/* is unavailable rather than sending raw ids.
+config.aiEnabled = process.env.AI_ENABLED === 'true';
+config.aiGateway = process.env.AI_GATEWAY || 'rapidrouter';
+config.aiGatewayBaseUrl = (process.env.AI_GATEWAY_BASE_URL || 'https://rapidrouter.ai/api/v1').replace(/\/+$/, '');
+config.aiKeyChatFast = process.env.AI_KEY_CHAT_FAST || null;
+config.aiKeyChatSmart = process.env.AI_KEY_CHAT_SMART || null;
+config.aiUserHashSecret = process.env.AI_USER_HASH_SECRET || (config.env === 'production' ? null : 'dev-ai-user-hash');
+config.aiMaxInflight = parseInt(process.env.AI_MAX_INFLIGHT || '16', 10);
+config.aiDisabledModels = process.env.AI_DISABLED_MODELS || '';
+config.aiInrPerUsd = Number(process.env.AI_INR_PER_USD || '120');
+config.aiLowBalanceInr = process.env.AI_LOW_BALANCE_INR ? Number(process.env.AI_LOW_BALANCE_INR) : null;

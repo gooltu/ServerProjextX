@@ -148,4 +148,31 @@ All products are consumables listed in `utils/iapCatalog.js` (`diamond_1`, `diam
 - **History:** `GET /iap/purchases?before=&limit=` (JWT) lists the user's own rows, newest first (50 a page, at most 100), revoked ones included, with `hasMore`. The app's Settings › Transaction history reads it.
 - `iap_purchases` is in `USER_ID_TABLES`, so account deletion and admin reset clear it.
 
+## Jewel AI (phase 1: text chat)
+
+Players spend AI units won as gifts on answers from models called through RapidRouter (`https://rapidrouter.ai/api/v1`, OpenAI-compatible). The design is in `docs/jewel-ai-backend-plan.md`. Users never see tokens or money: chat counts **answers**, and later kinds count images, videos and minutes.
+- **Catalog:** `utils/aiCatalog.js` maps our keys (`llama`, `deepseek`) to gateway model ids, with tier (`fast` = open weights, `smart` = closed), unit, caps and a price guard. Gifts, lots and the app use the key, never the gateway id.
+- **Units:** `utils/aiCredits.js` is the only writer of `ai_credit_lots` (one row per grant, each with `units_left` and `expires_at`), `ai_credit_ledger` (append-only: grant, spend, refund, expire, revoke) and `ai_requests` (metadata only, **never prompt or answer text**).
+  - `grant()` is idempotent on `(source, source_ref, model_key)` and can join a caller's transaction. A gift redeem must call it, not write the tables.
+  - `reserve()` takes the unit **before** the model is called. It locks the `jcusers` row, so parallel requests can't spend the same last unit, and it allows one answer in flight per user.
+  - `release()` puts the unit back on the same lot when a request fails, is cancelled early or expires.
+  - Times are compared in SQL (`NOW()`) and read back with `UNIX_TIMESTAMP`, so Node's time zone never matters.
+- **Routing:** `utils/aiRouting.js`. `auto` spends only Fast chat lots, soonest expiry first. A Smart model is used only when picked. The model is fixed once per answer.
+- **Prompt:** `utils/aiContext.js` owns the system prompt per purpose (`thread`, `private_ask`, `catch_up`, `group_ask`). It caps input at about 4,000 estimated tokens, dropping the oldest history first, and refuses an oversized question with 413 before anything is held. Output is capped at 1,000 tokens.
+- **Gateway:** `utils/aiGateway.js` is the only module holding the keys (`AI_KEY_CHAT_FAST`/`AI_KEY_CHAT_SMART`). It streams SSE with `stream_options.include_usage` and reads `usage.cost` (USD). It sends `user` = HMAC of the user id (`AI_USER_HASH_SECRET`) and `provider.max_price`. `AI_GATEWAY=openrouter` plus `AI_GATEWAY_BASE_URL` switches chat to OpenRouter.
+- **Endpoints** (`routes/ai.js`, at `/ai/`; JWT plus App Check; `AI_ENABLED=true` or 503):
+  - `GET models`, `GET wallet`, `GET wallet/history`.
+  - `POST chat` streams SSE `meta`, `delta`, then `done` or `error`. Errors found before streaming starts are JSON: 402 `no_balance`, 409 `duplicate_request`/`in_flight`, 503 `busy`/`resting`.
+  - `POST holds` and `DELETE holds/:id`: a group ask holds 1 answer for 5 minutes, then calls `chat` with `holdId`.
+  - Per-player rate limits are 6 a minute and 120 an hour.
+  - A gateway 402 pauses that tier for 5 minutes.
+  - A cancel before about 200 answer tokens is refunded. After that, the answer counts.
+- **Group answers:** the asker's app posts the finished text to the group over XMPP, with no jewel attached. The server never posts.
+- **Admin:** `GET/POST /admin/users/:id/aiCredits` grants support units. It writes an `adminlogs` `ai_credits_grant` row, and the lot's `source_ref` is `adminlogs:<id>`.
+- **Cron:**
+  - `scripts/ai-expire.js` refunds expired holds and stuck requests, and records expired lots.
+  - `scripts/ai-cost-report.js [days]` reports cost per model and purpose, in $ and ₹ (`AI_INR_PER_USD`).
+  - `scripts/ai-gateway-check.js [--smoke]` checks the RapidRouter balance (`AI_LOW_BALANCE_INR`) and sends one tiny answer per enabled model.
+- The AI tables are in `USER_ID_TABLES`, so deletion and reset clear them. Tests: `test/ai*.test.js` (the gateway is mocked; `routes/ai.js` `resetRateLimits()` is for tests).
+
 Public legal pages are `GET /privacy`, `/terms` and `/legal.css` (`public/`). The policy text is a draft and needs legal review.

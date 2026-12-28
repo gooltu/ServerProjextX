@@ -19,6 +19,9 @@ const USER_ID_TABLES = [
 	'allgifts',
 	'futuretasks',
 	'iap_purchases',
+	'ai_credit_ledger',
+	'ai_requests',
+	'ai_credit_lots',
 	'achievementusers',
 	'invite'
 ];

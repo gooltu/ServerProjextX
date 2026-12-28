@@ -63,6 +63,9 @@ router.post('/gifts', adminAuth, controller.admingifts.createGift);
 router.put('/gifts/:id', adminAuth, controller.admingifts.updateGift);
 router.put('/gifts/:id/enabled', adminAuth, controller.admingifts.setGiftEnabled);
 
+router.get('/users/:id/aiCredits', adminAuth, controller.adminai.getUserAiCredits);
+router.post('/users/:id/aiCredits', adminAuth, controller.adminai.grantAiCredits);
+
 router.get('/deletionRequests', adminAuth, controller.admindeletions.listDeletionRequests);
 router.post('/deletionRequests/:id/process', adminAuth, controller.admindeletions.processDeletionRequest);
 router.post('/deletionRequests/:id/reject', adminAuth, controller.admindeletions.rejectDeletionRequest);

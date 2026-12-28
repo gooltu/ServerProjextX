@@ -17,6 +17,8 @@ var controllers = module.exports = {
   admingifts : require('./admingifts'),
   legal : require('./legal'),
   admindeletions : require('./admindeletions'),
-  iap : require('./iap')
+  iap : require('./iap'),
+  ai : require('./ai'),
+  adminai : require('./adminai')
 
 };
