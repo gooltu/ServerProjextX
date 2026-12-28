@@ -67,6 +67,41 @@ test('streams deltas and reads usage.cost from the closing chunk', async () => {
 	expect(body.user).toBe(aiGateway.anonymousUser(987654321));
 });
 
+test('closes the connection when done (the signal is aborted after a normal finish)', async () => {
+	fetch.mockResolvedValueOnce(sse([delta('ok'), '[DONE]']));
+	await aiGateway.streamChat(llama, [], { userId: 1, onDelta: () => {} });
+	expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+});
+
+test('a stream that goes quiet times out as 504, keeping the partial text', async () => {
+	const saved = { ...aiGateway.TIMEOUTS };
+	aiGateway.TIMEOUTS.idleMs = 50;
+	try {
+		fetch.mockImplementationOnce(async (url, init) => {
+			const body = new Readable({ read() {} });
+			body.push(Buffer.from(`data: ${JSON.stringify(delta('Hel'))}\n\n`));
+			init.signal.addEventListener('abort', () => body.destroy(Object.assign(new Error('The user aborted a request.'), { name: 'AbortError', type: 'aborted' })));
+			return { ok: true, status: 200, headers: { get: () => null }, body };
+		});
+		await expect(aiGateway.streamChat(llama, [], { userId: 1, onDelta: () => {} }))
+			.rejects.toMatchObject({ status: 504, code: 'gateway_timeout', partialText: 'Hel' });
+	} finally {
+		Object.assign(aiGateway.TIMEOUTS, saved);
+	}
+});
+
+test('the caller aborting gives an AbortError, not a timeout', async () => {
+	fetch.mockImplementationOnce(async (url, init) => {
+		const body = new Readable({ read() {} });
+		init.signal.addEventListener('abort', () => body.destroy(Object.assign(new Error('aborted'), { name: 'AbortError', type: 'aborted' })));
+		return { ok: true, status: 200, headers: { get: () => null }, body };
+	});
+	const outer = new AbortController();
+	const p = aiGateway.streamChat(llama, [], { userId: 1, signal: outer.signal, onDelta: () => {} });
+	setTimeout(() => outer.abort(), 20);
+	await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+});
+
 test('the OpenRouter flavour sends no RapidRouter-only provider field', () => {
 	config.aiGateway = 'openrouter';
 	const body = aiGateway.buildBody(llama, [], 1);
