@@ -5,6 +5,7 @@
 let knex = require('../db/knex');
 let aiCredits = require('../utils/aiCredits');
 let aiCatalog = require('../utils/aiCatalog');
+let config = require('../utils/config');
 
 let adminai = module.exports;
 
@@ -68,6 +69,20 @@ adminai.grantAiCredits = async function (req, res, next) {
 		return res.json({ error: false, lotId: lot.lotId, ...(await aiCredits.balances(user.id)) });
 	} catch (err) {
 		if (err instanceof aiCredits.AiError) return res.status(err.status).json({ error: true, message: err.message });
+		return next(err);
+	}
+};
+
+// GET /admin/aiModels: the model picker for AI gifts. `modality` is what an AI gift's reward
+// must say for the model (chat models are text); `available` is false while a model is off,
+// and every AI gift shows "Coming soon" while Jewel AI itself is off (`aiEnabled`).
+const MODALITY_BY_KIND = { chat: 'text', image: 'image', video: 'video', audio: 'audio' };
+
+adminai.getAiModels = async function (req, res, next) {
+	try {
+		let models = aiCatalog.publicList().map(m => ({ ...m, modality: MODALITY_BY_KIND[m.kind] || 'text' }));
+		return res.json({ error: false, aiEnabled: Boolean(config.aiEnabled), models });
+	} catch (err) {
 		return next(err);
 	}
 };

@@ -31,6 +31,7 @@ const MUTABLE_TABLES = [
   'iap_purchases',
   'gift_redemptions',
   'user_cards',
+  'gift_testers',
   'ai_credit_lots',
   'ai_credit_ledger',
   'ai_requests'

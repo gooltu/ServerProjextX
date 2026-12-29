@@ -4,13 +4,19 @@ let crypto = require('crypto');
 let knex = require('../db/knex');
 let { PutObjectCommand } = require('@aws-sdk/client-s3');
 let { s3, BUCKET, GIFT_IMAGE_PREFIX, GIFT_IMAGE_NAME_RE } = require('../utils/s3');
-let { KINDS, normalizeReward, normalizeMoreOffer, parseJson } = require('../utils/giftCatalog');
+let { KINDS, NEW_KINDS, normalizeReward, normalizeMoreOffer, parseJson } = require('../utils/giftCatalog');
+let { isTestPhone } = require('../utils/testAccounts');
+let gifts = require('./gifts');
 
 // Admin setup of the gift catalog the game section shows (tasksgift.getGiftTasks lists enabled
 // gifttasks by priority; redeemGiftTask spends the gifttaskdetails jewels), and of the Game
 // tab's new kinds (currency, story_card, ai_credit; controllers/gifts.js). Legacy product gifts:
 // cash gifts pay out through wallet.js, which is slated for removal, so existing cash gifts can
 // only be enabled/disabled here. Gifts are never deleted - gifttaskusers references them.
+//
+// Status (CLAUDE.md "Game tab gifts"): a new-kind gift is created as a draft nobody sees, moves
+// to testing (only its gift_testers, all test accounts, see and win it), then live, and can be
+// disabled. `enabled` mirrors status === 'live'. Product gifts are only live or disabled.
 
 let admingifts = module.exports;
 
@@ -21,6 +27,9 @@ const MAX_JEWEL_COUNT = 100000;
 const MAX_PRODUCT_VALUE = 10000000;
 const MAX_MIN_LEVEL = 1000;
 const MAX_WEEKLY_CAP = 1000;
+const MAX_TESTERS = 20;
+const STATUSES = ['draft', 'testing', 'live', 'disabled'];
+const PHYSICAL_STATUSES = ['live', 'disabled'];
 
 // jeweltype 2 ("referred user") is a referral marker, not a jewel players collect, so it
 // can't be a gift requirement. Diamonds (0) and coins (1) live in the jewels table like the
@@ -33,7 +42,7 @@ const GIFT_IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp'
 // Columns returned to the admin app and written by create/update.
 const GIFT_COLUMNS = ['id', 'priority', 'enabled', 'cash', 'productname', 'productdetail', 'product_pic',
   'productlinks', 'money', 'product_value', 'total_qty', 'current_qty', 'plus_level', 'created_at',
-  'kind', 'min_level', 'reward', 'about', 'repeatable', 'weekly_cap', 'more_offer'];
+  'kind', 'status', 'min_level', 'reward', 'about', 'repeatable', 'weekly_cap', 'more_offer'];
 
 
 function badRequest(res, message) {
@@ -113,8 +122,7 @@ function normalizeNewKind(kind, body) {
     return { message: `min_level must be an integer from 0 to ${MAX_MIN_LEVEL}` };
   if (!isIntIn(body.priority, 0, MAX_PRIORITY))
     return { message: `priority must be an integer from 0 to ${MAX_PRIORITY}` };
-  if (typeof body.enabled !== 'boolean')
-    return { message: 'enabled must be a boolean' };
+  // Visibility is the status (PUT /gifts/:id/status), never set by a create or full replace.
   let repeatable = body.repeatable === undefined ? true : body.repeatable;
   if (typeof repeatable !== 'boolean')
     return { message: 'repeatable must be a boolean' };
@@ -139,7 +147,6 @@ function normalizeNewKind(kind, body) {
       product_value: null,
       plus_level: null,
       priority: body.priority,
-      enabled: body.enabled,
       min_level: body.min_level,
       reward: JSON.stringify(reward),
       about: about.value,
@@ -218,7 +225,8 @@ function normalizePhysical(body) {
     plus_level: body.plus_level,
     total_qty: body.total_qty,
     current_qty: body.current_qty,
-    enabled: body.enabled
+    enabled: body.enabled,
+    status: body.enabled ? 'live' : 'disabled'
   };
   return { gift };
 }
@@ -259,7 +267,19 @@ async function loadGifts(trx, ids) {
     wonQuery.whereIn('gifttask_id', ids);
   }
 
-  let [gifts, details, won] = await Promise.all([giftQuery, detailQuery, wonQuery]);
+  // New kinds count wins in gift_redemptions, split into test-account wins and the rest.
+  let redemptionQuery = trx('gift_redemptions').join('jcusers', 'gift_redemptions.user_id', '=', 'jcusers.id')
+    .groupBy('gift_redemptions.gift_id', 'jcusers.phone')
+    .select('gift_redemptions.gift_id', 'jcusers.phone',
+      knex.raw('CAST(COUNT(*) AS SIGNED) as total'),
+      knex.raw('CAST(SUM(gift_redemptions.created_at >= NOW() - INTERVAL 7 DAY) AS SIGNED) as week'));
+  let testerQuery = trx('gift_testers').groupBy('gift_id').select('gift_id', knex.raw('CAST(COUNT(*) AS SIGNED) as n'));
+  if (ids) {
+    redemptionQuery.whereIn('gift_redemptions.gift_id', ids);
+    testerQuery.whereIn('gift_id', ids);
+  }
+
+  let [gifts, details, won, redemptions, testers] = await Promise.all([giftQuery, detailQuery, wonQuery, redemptionQuery, testerQuery]);
 
   let byGift = {};
   for (let d of details)
@@ -268,7 +288,23 @@ async function loadGifts(trx, ids) {
   for (let w of won)
     wonByGift[w.gifttask_id] = w.won;
 
-  return gifts.map(g => ({ ...toApi(g, byGift[g.id]), won: wonByGift[g.id] || 0 }));
+  let winsByGift = {};
+  for (let r of redemptions) {
+    let w = winsByGift[r.gift_id] = winsByGift[r.gift_id] || { won: 0, won_week: 0, test_wins: 0 };
+    w.won += Number(r.total);
+    w.won_week += Number(r.week || 0);
+    if (isTestPhone(r.phone)) w.test_wins += Number(r.total);
+  }
+  let testersByGift = {};
+  for (let t of testers)
+    testersByGift[t.gift_id] = Number(t.n);
+
+  return gifts.map(g => {
+    let base = toApi(g, byGift[g.id]);
+    if (g.kind === 'physical')
+      return { ...base, won: wonByGift[g.id] || 0, won_week: null, test_wins: 0, testers: 0 };
+    return { ...base, won: 0, won_week: 0, test_wins: 0, ...winsByGift[g.id], testers: testersByGift[g.id] || 0 };
+  });
 }
 
 // Thrown inside a write transaction to roll back and answer with `status`.
@@ -342,7 +378,10 @@ admingifts.createGift = async function (req, res, next) {
       return badRequest(res, `Unknown or non-gift jeweltype_id: ${missing.join(', ')}`);
 
     let created = await knex.transaction(async trx => {
-      let [id] = await trx('gifttasks').insert({ ...gift, cash: false, money: 0 });
+      let status = gift.status;
+      if (gift.kind !== 'physical')
+        status = req.body.status === 'testing' ? 'testing' : 'draft';
+      let [id] = await trx('gifttasks').insert({ ...gift, status, enabled: status === 'live', cash: false, money: 0 });
       await trx('gifttaskdetails').insert(jewels.map(j => ({ ...j, gifttask_id: id })));
       let [after] = await loadGifts(trx, [id]);
       await trx('adminlogs').insert({ admin_id: req.user.id, action: 'gift_create', payload: JSON.stringify({ after }) });
@@ -419,7 +458,7 @@ admingifts.setGiftEnabled = async function (req, res, next) {
         if (!row)
           throw new GiftRejected(404, 'Gift not found');
 
-        await trx('gifttasks').where({ id }).update({ enabled: req.body.enabled });
+        await trx('gifttasks').where({ id }).update({ enabled: req.body.enabled, status: req.body.enabled ? 'live' : 'disabled' });
         let [after] = await loadGifts(trx, [id]);
         await trx('adminlogs').insert({
           admin_id: req.user.id,
@@ -432,6 +471,228 @@ admingifts.setGiftEnabled = async function (req, res, next) {
     } catch (err) {
       return sendRejected(res, err);
     }
+  } catch (err) {
+    next(err);
+  }
+};
+
+// PUT /admin/gifts/:id/status { status }: draft | testing | live | disabled (product gifts:
+// live | disabled). Publishing is status live; unpublishing moves it back to testing.
+admingifts.setGiftStatus = async function (req, res, next) {
+  try {
+    let id = parseGiftId(req);
+    if (!id)
+      return badRequest(res, 'Invalid gift id');
+    let status = req.body.status;
+    if (!STATUSES.includes(status))
+      return badRequest(res, `status must be one of ${STATUSES.join(', ')}`);
+
+    try {
+      let updated = await knex.transaction(async trx => {
+        let row = await trx('gifttasks').where({ id }).forUpdate().first('id', 'kind', 'status');
+        if (!row)
+          throw new GiftRejected(404, 'Gift not found');
+        if (row.kind === 'physical' && !PHYSICAL_STATUSES.includes(status))
+          throw new GiftRejected(400, 'Product gifts can only be live or disabled');
+
+        await trx('gifttasks').where({ id }).update({ status, enabled: status === 'live' });
+        let [after] = await loadGifts(trx, [id]);
+        await trx('adminlogs').insert({
+          admin_id: req.user.id,
+          action: 'gift_status',
+          payload: JSON.stringify({ gift_id: id, before: row.status, after: status })
+        });
+        return after;
+      });
+      return res.json({ error: false, gift: updated });
+    } catch (err) {
+      return sendRejected(res, err);
+    }
+  } catch (err) {
+    next(err);
+  }
+};
+
+// PUT /admin/gifts/order { ids }: rewrites the listed gifts' priorities to 10, 20, ... in that
+// order (lowest first in the app). Gifts not listed keep their priority.
+admingifts.reorderGifts = async function (req, res, next) {
+  try {
+    let ids = req.body.ids;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || ids.some(i => !Number.isInteger(i) || i <= 0))
+      return badRequest(res, 'ids must be a non-empty array of gift ids');
+    if (new Set(ids).size !== ids.length)
+      return badRequest(res, 'Each gift id may appear only once');
+    if ((ids.length + 1) * 10 > MAX_PRIORITY)
+      return badRequest(res, 'Too many gifts to order');
+
+    let found = await knex('gifttasks').whereIn('id', ids).pluck('id');
+    let unknown = ids.filter(i => !found.includes(i));
+    if (unknown.length > 0)
+      return badRequest(res, `Unknown gift id: ${unknown.join(', ')}`);
+
+    let list = await knex.transaction(async trx => {
+      let before = await trx('gifttasks').whereIn('id', ids).forUpdate().select('id', 'priority');
+      for (let i = 0; i < ids.length; i++)
+        await trx('gifttasks').where({ id: ids[i] }).update({ priority: (i + 1) * 10 });
+      await trx('adminlogs').insert({
+        admin_id: req.user.id,
+        action: 'gift_order',
+        payload: JSON.stringify({ before, after: ids.map((gid, i) => ({ id: gid, priority: (i + 1) * 10 })) })
+      });
+      return loadGifts(trx);
+    });
+    return res.json({ error: false, gifts: list });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// What a tester holds that a gift touches: level, every jewel count, and the gift's reward
+// (AI units left for its model, owned copies of its card, the currency balance).
+async function testerState(userId, gift) {
+  let reward = parseJson(gift.reward);
+  let [score, jewels] = await Promise.all([
+    knex('scores').where({ user_id: userId }).first('level'),
+    knex('jewels').where({ user_id: userId }).orderBy('jeweltype_id').select('jeweltype_id', 'count')
+  ]);
+  let state = { level: score ? score.level : 0, jewels, reward: null };
+  if (gift.kind === 'ai_credit' && reward) {
+    let row = await knex('ai_credit_lots').where({ user_id: userId, model_key: reward.modelId })
+      .where('expires_at', '>', knex.raw('NOW()'))
+      .first(knex.raw('CAST(COALESCE(SUM(units_left), 0) AS SIGNED) as units'));
+    // Lots count audio in seconds; report it in the gift's unit.
+    let units = Number(row.units);
+    state.reward = { modelId: reward.modelId, unit: reward.unit, amount: reward.unit === 'minutes' ? Math.floor(units / 60) : units };
+  } else if (gift.kind === 'story_card' && reward) {
+    let [owned, set] = await Promise.all([
+      knex('user_cards').where({ user_id: userId, card_id: reward.cardId }).first(knex.raw('CAST(COUNT(*) AS SIGNED) as n')),
+      knex('user_cards').where({ user_id: userId, set_id: reward.setId }).first(knex.raw('CAST(COUNT(DISTINCT card_id) AS SIGNED) as n'))
+    ]);
+    state.reward = { cardId: reward.cardId, owned: Number(owned.n), setOwnedCount: Number(set.n) };
+  } else if (gift.kind === 'currency' && reward) {
+    let type = reward.currency === 'diamond' ? 0 : 1;
+    let j = jewels.find(r => r.jeweltype_id === type);
+    state.reward = { currency: reward.currency, amount: j ? j.count : 0 };
+  }
+  return state;
+}
+
+async function loadTesters(gift) {
+  let rows = await knex('gift_testers').join('jcusers', 'gift_testers.user_id', '=', 'jcusers.id')
+    .where('gift_testers.gift_id', gift.id).orderBy('gift_testers.id')
+    .select('jcusers.id as user_id', 'jcusers.phone', 'jcusers.name', 'gift_testers.created_at as added_at');
+  return Promise.all(rows.map(async r => ({ ...r, state: await testerState(r.user_id, gift) })));
+}
+
+async function newKindGift(res, id) {
+  let gift = await knex('gifttasks').where({ id }).first('id', 'kind', 'status', 'reward');
+  if (!gift) {
+    res.status(404).json({ error: true, message: 'Gift not found' });
+    return null;
+  }
+  if (!NEW_KINDS.includes(gift.kind)) {
+    badRequest(res, 'Only Game tab gifts (currency, story_card, ai_credit) can be tested');
+    return null;
+  }
+  return gift;
+}
+
+// GET /admin/gifts/:id/testers: the test accounts that see the gift while it is testing.
+admingifts.getTesters = async function (req, res, next) {
+  try {
+    let id = parseGiftId(req);
+    if (!id)
+      return badRequest(res, 'Invalid gift id');
+    let gift = await newKindGift(res, id);
+    if (!gift) return;
+    return res.json({ error: false, testers: await loadTesters(gift) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// PUT /admin/gifts/:id/testers { user_ids }: replaces the list. Only test accounts
+// (utils/testAccounts.js) can test a gift; anyone else is refused with 403.
+admingifts.setTesters = async function (req, res, next) {
+  try {
+    let id = parseGiftId(req);
+    if (!id)
+      return badRequest(res, 'Invalid gift id');
+    let userIds = req.body.user_ids;
+    if (!Array.isArray(userIds) || userIds.length > MAX_TESTERS || userIds.some(u => !Number.isInteger(u) || u <= 0))
+      return badRequest(res, `user_ids must be an array of at most ${MAX_TESTERS} user ids`);
+    if (new Set(userIds).size !== userIds.length)
+      return badRequest(res, 'Each user id may appear only once');
+
+    let gift = await newKindGift(res, id);
+    if (!gift) return;
+
+    let users = userIds.length ? await knex('jcusers').whereIn('id', userIds).select('id', 'phone') : [];
+    let missing = userIds.filter(u => !users.some(r => r.id === u));
+    if (missing.length > 0)
+      return res.status(404).json({ error: true, message: `User not found: ${missing.join(', ')}` });
+    let real = users.filter(u => !isTestPhone(u.phone)).map(u => u.id);
+    if (real.length > 0)
+      return res.status(403).json({ error: true, message: `Only test accounts can test a gift (not user ${real.join(', ')})` });
+
+    await knex.transaction(async trx => {
+      let before = await trx('gift_testers').where({ gift_id: id }).forUpdate().pluck('user_id');
+      await trx('gift_testers').where({ gift_id: id }).del();
+      if (userIds.length)
+        await trx('gift_testers').insert(userIds.map(u => ({ gift_id: id, user_id: u, added_by: req.user.id })));
+      await trx('adminlogs').insert({
+        admin_id: req.user.id,
+        action: 'gift_testers',
+        payload: JSON.stringify({ gift_id: id, before, after: userIds })
+      });
+    });
+    return res.json({ error: false, testers: await loadTesters(gift) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// POST /admin/gifts/:id/testRedeem { user_id, request_id }: wins the gift for a test account
+// exactly as POST /gifts/redeem would (same checks, same spend and credit), also while it is a
+// draft or testing. Answers what the tester held before and after, and the result or its error
+// code. A retried request_id replays like the app's redeem.
+admingifts.testRedeem = async function (req, res, next) {
+  try {
+    let id = parseGiftId(req);
+    if (!id)
+      return badRequest(res, 'Invalid gift id');
+    let userId = req.body.user_id;
+    if (!Number.isInteger(userId) || userId <= 0)
+      return badRequest(res, 'user_id must be a positive integer');
+
+    let gift = await newKindGift(res, id);
+    if (!gift) return;
+    let user = await knex('jcusers').where({ id: userId }).first('id', 'phone');
+    if (!user)
+      return res.status(404).json({ error: true, message: 'User not found' });
+    if (!isTestPhone(user.phone))
+      return res.status(403).json({ error: true, message: 'Gifts can only be test redeemed on test accounts' });
+
+    let before = await testerState(userId, gift);
+    let result;
+    try {
+      let { replay } = await gifts.redeemGift(userId, id, req.body.request_id, { asAdmin: true });
+      result = { ok: true, replay };
+    } catch (err) {
+      if (!(err instanceof gifts.Rejected))
+        throw err;
+      result = { ok: false, status: err.status, code: err.code, message: err.message };
+    }
+    let after = await testerState(userId, gift);
+
+    await knex('adminlogs').insert({
+      admin_id: req.user.id,
+      action: 'gift_test_redeem',
+      target_user_id: userId,
+      payload: JSON.stringify({ gift_id: id, status: gift.status, request_id: req.body.request_id, result })
+    });
+    let [row] = await loadGifts(knex, [id]);
+    return res.json({ error: false, result, before, after, gift: row });
   } catch (err) {
     next(err);
   }

@@ -4,8 +4,9 @@ let knex = require('../db/knex');
 let { NEW_KINDS, JEWELTYPE_BY_CURRENCY, isGiftAvailable, aiGrantUnits, parseJson } = require('../utils/giftCatalog');
 let aiCredits = require('../utils/aiCredits');
 
-// The Game tab's gifts (CLAUDE.md "Game tab gifts"): GET /gifts/catalog lists every enabled
-// new-kind gift with its requirements and the caller's progress, POST /gifts/redeem wins one.
+// The Game tab's gifts (CLAUDE.md "Game tab gifts"): GET /gifts/catalog lists every new-kind
+// gift the caller can see with its requirements and the caller's progress, POST /gifts/redeem
+// wins one. A player sees live gifts, plus testing gifts that name them in gift_testers.
 // The legacy weekly product gifts stay on controllers/tasksgift.js for old apps.
 
 let gifts = module.exports;
@@ -41,6 +42,14 @@ async function cardProgress(userId, db) {
 	};
 }
 
+// New-kind gifts `userId` can see: live ones, and testing ones they test.
+function visibleTo(db, userId) {
+	return db('gifttasks').whereIn('kind', NEW_KINDS).where(q => q
+		.where({ enabled: true, status: 'live' })
+		.orWhere(t => t.where({ status: 'testing' })
+			.whereIn('id', knex('gift_testers').where({ user_id: userId }).select('gift_id'))));
+}
+
 function toApp(g, requirements, wins, progress) {
 	let reward = parseJson(g.reward);
 	let out = {
@@ -59,6 +68,9 @@ function toApp(g, requirements, wins, progress) {
 		wins: wins.total,
 		reward
 	};
+	// Only testers see a testing gift; the app may badge it.
+	if (g.status === 'testing')
+		out.testing = true;
 	if (g.kind === 'story_card' && reward) {
 		out.owned = progress.ownedByCard.get(reward.cardId) || 0;
 		out.setOwnedCount = progress.ownedBySet.get(reward.setId) || 0;
@@ -69,7 +81,7 @@ function toApp(g, requirements, wins, progress) {
 gifts.getCatalog = async function (req, res, next) {
 	try {
 		let userId = req.user.id;
-		let rows = await knex('gifttasks').where({ enabled: true }).whereIn('kind', NEW_KINDS)
+		let rows = await visibleTo(knex, userId)
 			.orderBy([{ column: 'priority' }, { column: 'id' }]).select();
 		let ids = rows.map(r => r.id);
 
@@ -135,16 +147,18 @@ async function credit(trx, userId, gift, reward, requestId) {
 	}
 }
 
-// Body: { giftId, requestId }. requestId is made by the app, once per tap on Win; a retry with
-// the same id returns the first result instead of spending again.
-gifts.redeem = async function (req, res, next) {
-	let userId = req.user.id;
-	let giftId = req.body.giftId;
-	let requestId = req.body.requestId;
+function badInput(message) {
+	return new Rejected(400, 'bad_input', message);
+}
+
+// Wins `giftId` for `userId` once per `requestId`. Resolves { gift, replay }; throws Rejected
+// (status, code) when the gift can't be won. Players may win live gifts and testing gifts they
+// test; an admin test redeem (`asAdmin`, a test account only) also draft and testing gifts.
+gifts.redeemGift = async function (userId, giftId, requestId, { asAdmin = false } = {}) {
 	if (!Number.isInteger(giftId) || giftId <= 0)
-		return res.status(400).json({ error: true, code: 'bad_input', message: 'giftId must be a positive integer' });
+		throw badInput('giftId must be a positive integer');
 	if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId))
-		return res.status(400).json({ error: true, code: 'bad_input', message: 'requestId must be 8-64 letters, digits, _ or -' });
+		throw badInput('requestId must be 8-64 letters, digits, _ or -');
 
 	let replayOf = async () => {
 		let prior = await knex('gift_redemptions').where({ user_id: userId, request_id: requestId }).first('gift_id');
@@ -157,11 +171,20 @@ gifts.redeem = async function (req, res, next) {
 	try {
 		let prior = await replayOf();
 		if (prior)
-			return await respond(res, userId, prior, true);
+			return { gift: prior, replay: true };
 
 		let gift = await knex.transaction(async trx => {
 			let g = await trx('gifttasks').where({ id: giftId }).forUpdate().first();
-			if (!g || !g.enabled || !NEW_KINDS.includes(g.kind))
+			let visible = false;
+			if (g && NEW_KINDS.includes(g.kind)) {
+				if (asAdmin)
+					visible = g.status !== 'disabled';
+				else if (g.status === 'live')
+					visible = !!g.enabled;
+				else if (g.status === 'testing')
+					visible = !!(await trx('gift_testers').where({ gift_id: g.id, user_id: userId }).first('id'));
+			}
+			if (!visible)
 				throw new Rejected(404, 'not_found', 'Gift not found');
 			let reward = parseJson(g.reward);
 			if (!reward || !isGiftAvailable(g.kind, reward))
@@ -210,22 +233,29 @@ gifts.redeem = async function (req, res, next) {
 			});
 			return g;
 		});
-
-		return await respond(res, userId, gift, false);
+		return { gift, replay: false };
 	} catch (err) {
-		try {
-			// Two taps with the same requestId at once: the second one hits the unique key.
-			if (err && err.code === 'ER_DUP_ENTRY') {
-				let prior = await replayOf();
-				if (prior) return await respond(res, userId, prior, true);
-			}
-			if (err instanceof Rejected)
-				return res.status(err.status).json({ error: true, code: err.code, message: err.message });
-		} catch (inner) {
-			if (inner instanceof Rejected)
-				return res.status(inner.status).json({ error: true, code: inner.code, message: inner.message });
-			return next(inner);
+		// Two taps with the same requestId at once: the second one hits the unique key.
+		if (err && err.code === 'ER_DUP_ENTRY') {
+			let prior = await replayOf();
+			if (prior) return { gift: prior, replay: true };
 		}
+		throw err;
+	}
+};
+
+gifts.Rejected = Rejected;
+
+// Body: { giftId, requestId }. requestId is made by the app, once per tap on Win; a retry with
+// the same id returns the first result instead of spending again.
+gifts.redeem = async function (req, res, next) {
+	let userId = req.user.id;
+	try {
+		let { gift, replay } = await gifts.redeemGift(userId, req.body.giftId, req.body.requestId);
+		return await respond(res, userId, gift, replay);
+	} catch (err) {
+		if (err instanceof Rejected)
+			return res.status(err.status).json({ error: true, code: err.code, message: err.message });
 		next(err);
 	}
 };

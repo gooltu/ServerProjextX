@@ -241,3 +241,173 @@ describe('admin: new gift kinds', () => {
 		expect(ok.body.gift.reward).toMatchObject({ unit: 'answers', tags: ['Fast'] });
 	});
 });
+
+describe('testing a gift before it goes live', () => {
+
+	async function admin() {
+		const a = await createAdmin();
+		return { id: a.id, token: mintAdminToken(a.id) };
+	}
+
+	const as = (a, method, path) => request()[method](`/admin${path}`).set('Authorization', `Bearer ${a.token}`);
+
+	function catalogIds(p) {
+		return request().get('/gifts/catalog').set('Authorization', `Bearer ${p.token}`).then(r => r.body.gifts.map(g => g.id));
+	}
+
+	async function createPack(a, body = {}) {
+		const res = await as(a, 'post', '/gifts').send({
+			kind: 'currency', reward: { currency: 'diamond', amount: 25 }, min_level: 0, priority: 1,
+			jewels: [{ jeweltype_id: 3, count: 5 }], ...body
+		});
+		expect(res.status).toBe(200);
+		return res.body.gift;
+	}
+
+	test('a new gift is a draft nobody sees; testing shows it only to its testers; live to everyone', async () => {
+		const a = await admin();
+		const gift = await createPack(a, { enabled: true });
+		expect(gift).toMatchObject({ status: 'draft', enabled: false, testers: 0, won: 0 });
+
+		const tester = await player();
+		const other = await player();
+		expect(await catalogIds(tester)).toEqual([]);
+		expect((await redeem(tester, gift.id)).status).toBe(404);
+
+		expect((await as(a, 'put', `/gifts/${gift.id}/testers`).send({ user_ids: [tester.id] })).status).toBe(200);
+		// Still a draft: being a tester isn't enough.
+		expect(await catalogIds(tester)).toEqual([]);
+
+		const testing = await as(a, 'put', `/gifts/${gift.id}/status`).send({ status: 'testing' });
+		expect(testing.body.gift).toMatchObject({ status: 'testing', enabled: false, testers: 1 });
+		const cat = await request().get('/gifts/catalog').set('Authorization', `Bearer ${tester.token}`);
+		expect(cat.body.gifts).toEqual([expect.objectContaining({ id: gift.id, testing: true })]);
+		expect(await catalogIds(other)).toEqual([]);
+		expect((await redeem(other, gift.id)).status).toBe(404);
+		expect((await redeem(tester, gift.id)).status).toBe(200);
+
+		const live = await as(a, 'put', `/gifts/${gift.id}/status`).send({ status: 'live' });
+		expect(live.body.gift).toMatchObject({ status: 'live', enabled: true });
+		expect(await catalogIds(other)).toEqual([gift.id]);
+		const liveCat = await request().get('/gifts/catalog').set('Authorization', `Bearer ${tester.token}`);
+		expect(liveCat.body.gifts[0].testing).toBeUndefined();
+
+		// Unpublish: back to testing, gone for everyone else.
+		await as(a, 'put', `/gifts/${gift.id}/status`).send({ status: 'testing' });
+		expect(await catalogIds(other)).toEqual([]);
+		await as(a, 'put', `/gifts/${gift.id}/status`).send({ status: 'disabled' });
+		expect(await catalogIds(tester)).toEqual([]);
+
+		const logs = await knex('adminlogs').where({ action: 'gift_status' }).pluck('payload');
+		expect(logs.map(l => (typeof l === 'string' ? JSON.parse(l) : l).after)).toEqual(['testing', 'live', 'testing', 'disabled']);
+	});
+
+	test('a full replace never changes the status; the old enabled toggle maps to live/disabled', async () => {
+		const a = await admin();
+		const gift = await createPack(a);
+		const put = await as(a, 'put', `/gifts/${gift.id}`).send({
+			kind: 'currency', reward: { currency: 'diamond', amount: 30 }, min_level: 0, priority: 1, enabled: true,
+			jewels: [{ jeweltype_id: 3, count: 5 }], expected_current_qty: null
+		});
+		expect(put.body.gift).toMatchObject({ status: 'draft', enabled: false });
+
+		expect((await as(a, 'put', `/gifts/${gift.id}/enabled`).send({ enabled: true })).body.gift.status).toBe('live');
+		expect((await as(a, 'put', `/gifts/${gift.id}/enabled`).send({ enabled: false })).body.gift.status).toBe('disabled');
+	});
+
+	test('product gifts are only live or disabled; status is validated', async () => {
+		const a = await admin();
+		const [old] = await knex('gifttasks').insert({ productname: 'Old', priority: 0, enabled: true, total_qty: 1, current_qty: 1 });
+		expect((await as(a, 'put', `/gifts/${old}/status`).send({ status: 'testing' })).status).toBe(400);
+		expect((await as(a, 'put', `/gifts/${old}/status`).send({ status: 'disabled' })).body.gift).toMatchObject({ status: 'disabled', enabled: false });
+		expect((await as(a, 'put', `/gifts/${old}/status`).send({ status: 'published' })).status).toBe(400);
+		expect((await as(a, 'put', '/gifts/999999/status').send({ status: 'live' })).status).toBe(404);
+		expect((await as(a, 'get', `/gifts/${old}/testers`)).status).toBe(400);
+	});
+
+	test('only test accounts can be testers', async () => {
+		const a = await admin();
+		const gift = await createPack(a);
+		const real = await createTestUser({ phone: 919812345678 });
+		const tester = await player();
+
+		const refused = await as(a, 'put', `/gifts/${gift.id}/testers`).send({ user_ids: [tester.id, real.id] });
+		expect(refused.status).toBe(403);
+		expect((await as(a, 'put', `/gifts/${gift.id}/testers`).send({ user_ids: [999999] })).status).toBe(404);
+		expect((await as(a, 'put', `/gifts/${gift.id}/testers`).send({ user_ids: [tester.id, tester.id] })).status).toBe(400);
+
+		const ok = await as(a, 'put', `/gifts/${gift.id}/testers`).send({ user_ids: [tester.id] });
+		expect(ok.body.testers).toEqual([expect.objectContaining({
+			user_id: tester.id, state: expect.objectContaining({ level: 5, reward: { currency: 'diamond', amount: 10 } })
+		})]);
+		expect((await as(a, 'get', `/gifts/${gift.id}/testers`)).body.testers).toHaveLength(1);
+		expect((await as(a, 'put', `/gifts/${gift.id}/testers`).send({ user_ids: [] })).body.testers).toEqual([]);
+	});
+
+	test('a test redeem on a draft spends and credits like the app, and reports before and after', async () => {
+		const a = await admin();
+		const gift = await createPack(a, { total_qty: 3, current_qty: 3 });
+		const tester = await player();
+
+		const res = await as(a, 'post', `/gifts/${gift.id}/testRedeem`).send({ user_id: tester.id, request_id: 'admin-test-1' });
+		expect(res.status).toBe(200);
+		expect(res.body.result).toEqual({ ok: true, replay: false });
+		expect(res.body.before.reward).toEqual({ currency: 'diamond', amount: 10 });
+		expect(res.body.after.reward).toEqual({ currency: 'diamond', amount: 35 });
+		expect(res.body.before.jewels.find(j => j.jeweltype_id === 3).count).toBe(20);
+		expect(res.body.after.jewels.find(j => j.jeweltype_id === 3).count).toBe(15);
+		expect(res.body.gift).toMatchObject({ status: 'draft', current_qty: 2, won: 1, test_wins: 1, won_week: 1 });
+
+		const again = await as(a, 'post', `/gifts/${gift.id}/testRedeem`).send({ user_id: tester.id, request_id: 'admin-test-1' });
+		expect(again.body.result).toEqual({ ok: true, replay: true });
+		expect(again.body.after.reward.amount).toBe(35);
+
+		const log = await knex('adminlogs').where({ action: 'gift_test_redeem' }).first('target_user_id');
+		expect(log.target_user_id).toBe(tester.id);
+	});
+
+	test('a test redeem reports the app\'s error codes and refuses real or disabled cases', async () => {
+		const a = await admin();
+		const gift = await createPack(a, { min_level: 9 });
+		const tester = await player();
+		const low = await as(a, 'post', `/gifts/${gift.id}/testRedeem`).send({ user_id: tester.id, request_id: 'admin-test-2' });
+		expect(low.status).toBe(200);
+		expect(low.body.result).toMatchObject({ ok: false, status: 403, code: 'level_too_low' });
+		expect(low.body.after).toEqual(low.body.before);
+
+		const bad = await as(a, 'post', `/gifts/${gift.id}/testRedeem`).send({ user_id: tester.id, request_id: 'x' });
+		expect(bad.body.result).toMatchObject({ ok: false, code: 'bad_input' });
+
+		const real = await createTestUser({ phone: 919812345679 });
+		expect((await as(a, 'post', `/gifts/${gift.id}/testRedeem`).send({ user_id: real.id, request_id: 'admin-test-3' })).status).toBe(403);
+
+		await as(a, 'put', `/gifts/${gift.id}/status`).send({ status: 'disabled' });
+		const off = await as(a, 'post', `/gifts/${gift.id}/testRedeem`).send({ user_id: tester.id, request_id: 'admin-test-4' });
+		expect(off.body.result).toMatchObject({ ok: false, code: 'not_found' });
+	});
+
+	test('a test redeem of an AI gift reports the units credited', async () => {
+		config.aiEnabled = true;
+		const a = await admin();
+		const res = await as(a, 'post', '/gifts').send({ kind: 'ai_credit', reward: LLAMA, min_level: 0, priority: 1, jewels: [{ jeweltype_id: 3, count: 1 }] });
+		const tester = await player();
+		const tr = await as(a, 'post', `/gifts/${res.body.gift.id}/testRedeem`).send({ user_id: tester.id, request_id: 'admin-ai-test' });
+		expect(tr.body.before.reward).toEqual({ modelId: 'llama', unit: 'answers', amount: 0 });
+		expect(tr.body.after.reward).toEqual({ modelId: 'llama', unit: 'answers', amount: 100 });
+	});
+
+	test('reorders priorities and lists AI models for the picker', async () => {
+		const a = await admin();
+		const one = await createPack(a);
+		const two = await createPack(a);
+		const res = await as(a, 'put', '/gifts/order').send({ ids: [two.id, one.id] });
+		expect(res.status).toBe(200);
+		expect(res.body.gifts.map(g => [g.id, g.priority])).toEqual([[two.id, 10], [one.id, 20]]);
+		expect((await as(a, 'put', '/gifts/order').send({ ids: [one.id, 999999] })).status).toBe(400);
+		expect((await as(a, 'put', '/gifts/order').send({ ids: [one.id, one.id] })).status).toBe(400);
+
+		const models = await as(a, 'get', '/aiModels');
+		expect(models.body.aiEnabled).toBe(false);
+		expect(models.body.models).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'llama', modality: 'text', available: true })]));
+	});
+});

@@ -179,11 +179,19 @@ Players spend AI units won as gifts on answers from models called through RapidR
 
 The Game tab's "Win gifts" reuse `gifttasks`/`gifttaskdetails` with a `kind` (migration `20261229120000_gift_kinds.js`). `physical` is the legacy weekly product gift, listed only by the old `/getGiftTasks` (old apps). The new kinds are `currency`, `story_card` and `ai_credit`; their `reward` JSON shapes are validated in `utils/giftCatalog.js`.
 - New kinds use a fixed `min_level`, not the weekly target (`plus_level`). `total_qty`/`current_qty` NULL means unlimited stock. `repeatable` false allows one win ever; `weekly_cap` limits wins in any 7 days.
-- **Catalog:** `GET /gifts/catalog` (JWT) lists every enabled new-kind gift by priority with `requirements`, `available`, `inStock`, `wins`/`winsThisWeek`, and for story cards the caller's `owned` and `setOwnedCount`.
+- **Status** (migration `20261230120000_gift_status.js`): `gifttasks.status` is `draft` (nobody sees it), `testing` (only the test accounts in `gift_testers` for that gift see and win it), `live` or `disabled`. `enabled` mirrors `status = 'live'`, so `/getGiftTasks` and old readers are unchanged. New-kind gifts are created as drafts; `POST/PUT /admin/gifts` never change the status. Product gifts are only `live` or `disabled`.
+- **Test accounts:** `utils/testAccounts.js` (`ADMIN_GAME_CONTROL_PHONES`, default the 90000000NN E2E pool) is the one rule for admin game control and gift testers.
+- **Catalog:** `GET /gifts/catalog` (JWT) lists every new-kind gift the caller can see (live, or testing with the caller as a tester, marked `testing: true`) by priority with `requirements`, `available`, `inStock`, `wins`/`winsThisWeek`, and for story cards the caller's `owned` and `setOwnedCount`.
 - **Available:** currency and story cards always. An AI gift only while `AI_ENABLED` is on and its `reward.modelId` is enabled in `utils/aiCatalog.js`; otherwise the app shows "Coming soon".
 - **Redeem:** `POST /gifts/redeem { giftId, requestId }` (`controllers/gifts.js`). One transaction locks the gift and the user's jewels, checks level, stock, caps and jewels, spends them (logging diamond/coin spends), then credits: `jewels` + `diamondlog`/`coinlog` for currency, a `user_cards` row for a story card, and `aiCredits.grant` (source `gift`, minutes × 60 for audio) for AI. A `gift_redemptions` row is unique on `(user_id, request_id)`, so a retried `requestId` returns the first result (`replay: true`) and never spends twice. Errors carry a `code`: `level_too_low` 403, `missing_jewels`/`sold_out`/`already_won`/`weekly_limit`/`not_available`/`request_reused` 409.
 - **Amount wording:** AI amounts count answers, images, videos or minutes (the unit follows the modality); never "credits".
 - **Admin:** `POST/PUT /admin/gifts` take `kind`, `reward`, `min_level`, `about`, `repeatable`, `weekly_cap`, `more_offer`. A gift's kind can't change; `expected_current_qty` is null for unlimited stock.
-- `gift_redemptions` and `user_cards` are in `USER_ID_TABLES`.
+- **Admin test and publish** (`controllers/admingifts.js`, each writes an `adminlogs` row):
+  - `PUT /admin/gifts/:id/status { status }` publishes (`live`), unpublishes (back to `testing`) or disables. `PUT …/enabled` still works and maps to `live`/`disabled`.
+  - `GET/PUT /admin/gifts/:id/testers { user_ids }` replaces the testers (at most 20; a non-test account is refused with 403).
+  - `POST /admin/gifts/:id/testRedeem { user_id, request_id }` runs `gifts.redeemGift` with `asAdmin` (also for drafts) on a test account and answers `result` (`ok`, `replay`, or the app's error `code`) with the tester's `before`/`after` level, jewels and reward balance (AI units in the gift's unit, owned card copies, diamonds/coins). Test wins are real: they spend jewels and use stock.
+  - `PUT /admin/gifts/order { ids }` sets priorities 10, 20, … in that order. `GET /admin/aiModels` lists the AI catalog with each model's `modality` and `available`, plus `aiEnabled`.
+  - Gift rows carry `won`, `won_week` and `test_wins` (from `gift_redemptions`; product gifts count `gifttaskusers`) and `testers`.
+- `gift_redemptions`, `user_cards` and `gift_testers` are in `USER_ID_TABLES`. Tests: `test/gifts.test.js`.
 
 Public legal pages are `GET /privacy`, `/terms` and `/legal.css` (`public/`). The policy text is a draft and needs legal review.

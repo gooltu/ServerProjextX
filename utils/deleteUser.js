@@ -21,6 +21,7 @@ const USER_ID_TABLES = [
 	'iap_purchases',
 	'gift_redemptions',
 	'user_cards',
+	'gift_testers',
 	'ai_credit_ledger',
 	'ai_requests',
 	'ai_credit_lots',
