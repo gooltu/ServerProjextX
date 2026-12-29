@@ -63,6 +63,9 @@ function toApp(g, requirements, wins, progress) {
 		repeatable: !!g.repeatable,
 		available: isGiftAvailable(g.kind, reward),
 		inStock: g.current_qty === null || g.current_qty > 0,
+		// Stock left and stock ever, both null for an unlimited gift.
+		quantityLeft: g.current_qty === null ? null : Math.max(0, g.current_qty),
+		totalQuantity: g.current_qty === null ? null : g.total_qty,
 		weeklyCap: g.weekly_cap || null,
 		winsThisWeek: wins.week,
 		wins: wins.total,

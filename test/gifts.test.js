@@ -59,7 +59,7 @@ describe('GET /gifts/catalog', () => {
 		expect(res.body.gifts.map(g => g.id)).toEqual([card, pack, ai]);
 		expect(res.body.gifts[0]).toMatchObject({
 			kind: 'story_card', minLevel: 3, requirements: [{ jeweltypeId: 3, count: 5 }], available: true,
-			inStock: true, owned: 2, setOwnedCount: 2, reward: CARD
+			inStock: true, quantityLeft: null, totalQuantity: null, owned: 2, setOwnedCount: 2, reward: CARD
 		});
 		expect(res.body.gifts[1]).toMatchObject({ kind: 'currency', available: true, reward: { currency: 'diamond', amount: 50 } });
 		// AI gifts are "Coming soon" while Jewel AI is off.
@@ -154,6 +154,8 @@ describe('POST /gifts/redeem', () => {
 		const stocked = await insertGift({ kind: 'currency', reward: { currency: 'coin', amount: 1 }, total_qty: 5, current_qty: 5 });
 		await redeem(p, stocked);
 		expect((await knex('gifttasks').where({ id: stocked }).first('current_qty')).current_qty).toBe(4);
+		let listed = (await request().get('/gifts/catalog').set('Authorization', `Bearer ${p.token}`)).body.gifts;
+		expect(listed.find(g => g.id === stocked)).toMatchObject({ quantityLeft: 4, totalQuantity: 5, inStock: true });
 
 		const once = await insertGift({ kind: 'story_card', reward: CARD, repeatable: false });
 		expect((await redeem(p, once)).status).toBe(200);
