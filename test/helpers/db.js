@@ -34,7 +34,8 @@ const MUTABLE_TABLES = [
   'gift_testers',
   'ai_credit_lots',
   'ai_credit_ledger',
-  'ai_requests'
+  'ai_requests',
+  'ai_documents'
 ];
 
 async function truncateAll() {

@@ -3,10 +3,11 @@
 let knex = require('../db/knex');
 let deleteUser = require('./deleteUser');
 let mongooseAdmin = require('./mongooseAdmin');
+let aiDocuments = require('./aiDocuments');
 
 /**
  * Executes one deletion_requests row: MongooseIM chat data first (aborts with nothing changed if
- * that fails), then every game-server row (utils/deleteUser.js), then marks the request done.
+ * that fails), then the user's Jewel AI document files in S3 are emptied (aborts too), then every game-server row (utils/deleteUser.js), then marks the request done.
  *
  * @param {number} requestId
  * @param {{ adminId?: number }} [opts] when given, an adminlogs row is written
@@ -30,6 +31,7 @@ module.exports = async function processDeletion(requestId, opts = {}) {
 
 	if (user) {
 		await mongooseAdmin.removeUser(user.id);
+		await aiDocuments.blankUserDocuments(user.id);
 	}
 
 	await knex.transaction(async (trx) => {

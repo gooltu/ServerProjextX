@@ -7,7 +7,10 @@ let config = require('../utils/config');
 let aiCatalog = require('../utils/aiCatalog');
 let aiCredits = require('../utils/aiCredits');
 let aiGateway = require('../utils/aiGateway');
-let { buildPrompt, estimateTokens, ContextError, PURPOSES } = require('../utils/aiContext');
+let { buildPrompt, buildDocumentPrompt, estimateTokens, ContextError, PURPOSES, DOCUMENT_PURPOSES } = require('../utils/aiContext');
+let aiDocuments = require('../utils/aiDocuments');
+let { renderDocument } = require('../utils/aiDocumentRender');
+let knex = require('../db/knex');
 let { errSummary } = require('../utils/logSafe');
 
 let ai = module.exports;
@@ -20,6 +23,8 @@ const CANCEL_REFUND_TOKENS = 200;
 const TRIP_MS = 5 * 60 * 1000;
 const HISTORY_PAGE_SIZE = 50;
 const HISTORY_MAX_PAGE_SIZE = 100;
+// A document can take a while: up to 8000 tokens at a slow provider's pace.
+const DOCUMENT_TOTAL_MS = 6 * 60 * 1000;
 
 // Per-process state: answers streaming now, and tiers switched off after the gateway said the
 // balance or a key cap ran out (402).
@@ -40,9 +45,26 @@ function tripped(model) {
 	return Date.now() < trippedUntil[model.tier];
 }
 
-// GET /ai/models
+// GET /ai/models. documents: what a document costs in answers, the chat reply included.
 ai.getModels = function (req, res) {
-	return res.json({ error: false, models: aiCatalog.publicList() });
+	let documents = {
+		kinds: aiCatalog.DOC_KINDS,
+		answers: Object.fromEntries(Object.entries(aiCatalog.DOC_SIZES).map(([k, v]) => [k, v.units + 1]))
+	};
+	return res.json({ error: false, models: aiCatalog.publicList(), documents });
+};
+
+// POST /ai/documents/url { prefix, file: 'page' | 'source' } - a 5-minute download URL for a
+// document's file. Like chat media, anyone signed in who holds the prefix may read it.
+ai.documentUrl = async function (req, res, next) {
+	let { prefix, file } = req.body || {};
+	try {
+		let url = await aiDocuments.downloadUrl(prefix, file === undefined ? 'page' : file);
+		if (!url) return sendError(res, 400, 'bad_input', 'Invalid document');
+		return res.json({ error: false, url });
+	} catch (err) {
+		return next(err);
+	}
 };
 
 // GET /ai/wallet
@@ -113,6 +135,14 @@ function smallestInputCap() {
  *   delta { t }                          (answer text, in order)
  *   done  { model, spent, balance }
  *   error { code, refunded }
+ * A thread or private ask may become a document (utils/aiDocuments.js): the model starts with a
+ * header line, which is not sent as text. Then, between the chat text and done:
+ *   document          { kind, title, outline, size }      (as soon as the header is read)
+ *   document_start    { docId, prefix, size, units }       (its extra answers are taken)
+ *   document_skipped  { reason: 'balance', needed }         (not enough answers; the chat text stands)
+ *   document_progress { section, of }
+ *   document_done     { docId, prefix, status, sections, charts }   (status done | partial)
+ *   document_failed   { code, refunded }                    (its extra answers are given back)
  * Errors found before streaming starts are ordinary JSON responses.
  */
 ai.chat = async function (req, res, next) {
@@ -157,7 +187,6 @@ ai.chat = async function (req, res, next) {
 	let started = Date.now();
 	let firstTokenAt = null;
 	let finished = false;
-	let streamedTokens = 0;
 	let controller = new AbortController();
 
 	res.status(200).set({
@@ -180,65 +209,223 @@ ai.chat = async function (req, res, next) {
 
 	send('meta', { requestId: reserved.requestId, model: model.key, units: reserved.units });
 
+	let sniffer = model.documents && DOCUMENT_PURPOSES.includes(purpose) ? new aiDocuments.HeaderSniffer() : null;
 	let partial = '';
+	let chatText = '';
+	let say = (t) => {
+		if (!t) return;
+		chatText += t;
+		send('delta', { t });
+	};
 	try {
-		let out = await aiGateway.streamChat(model, prompt.messages, {
-			userId: req.user.id,
-			signal: controller.signal,
-			onDelta: (t) => {
-				if (firstTokenAt === null) firstTokenAt = Date.now();
-				partial += t;
-				send('delta', { t });
+		let out;
+		try {
+			out = await aiGateway.streamChat(model, prompt.messages, {
+				userId: req.user.id,
+				signal: controller.signal,
+				onDelta: (t) => {
+					if (firstTokenAt === null) firstTokenAt = Date.now();
+					partial += t;
+					let wasDecided = sniffer && sniffer.decided;
+					let text = sniffer ? sniffer.feed(t) : t;
+					if (sniffer && !wasDecided && sniffer.header) send('document', sniffer.header);
+					say(text);
+				}
+			});
+			if (sniffer) {
+				let wasDecided = sniffer.decided;
+				let text = sniffer.end();
+				if (!wasDecided && sniffer.header) send('document', sniffer.header);
+				say(text);
 			}
-		});
-		finished = true;
+		} catch (err) {
+			finished = true;
+			await failFirstAnswer(err, { req, reserved, model, prompt, partial, started, send });
+			return;
+		}
 
-		let completionTokens = out.usage && out.usage.completionTokens != null ? out.usage.completionTokens : estimateTokens(out.text);
-		let promptTokens = out.usage && out.usage.promptTokens != null ? out.usage.promptTokens : prompt.estimatedTokens;
-		let costUsd = out.usage && out.usage.costUsd != null ? out.usage.costUsd : estimateCost(model, promptTokens, completionTokens);
+		let first = usageOf(model, prompt.estimatedTokens, out);
+		let header = sniffer && sniffer.header;
+		if (header) {
+			if (!chatText.trim()) say(`Here's your document: **${header.title}**`);
+			let doc = await writeDocument({ req, reserved, model, prompt, header, chatText, send, signal: controller.signal });
+			if (doc) {
+				first.promptTokens += doc.promptTokens;
+				first.completionTokens += doc.completionTokens;
+				first.costUsd += doc.costUsd;
+				first.costEstimated = first.costEstimated || doc.costEstimated;
+			}
+		}
+		finished = true;
 
 		await aiCredits.settle(reserved.requestId, {
 			gateway: config.aiGateway, gatewayModel: out.gatewayModel, provider: out.provider,
-			gatewayRequestId: out.gatewayRequestId, promptTokens, completionTokens, costUsd,
-			costEstimated: !(out.usage && out.usage.costUsd != null),
+			gatewayRequestId: out.gatewayRequestId, promptTokens: first.promptTokens, completionTokens: first.completionTokens,
+			costUsd: first.costUsd, costEstimated: first.costEstimated,
 			latencyMs: Date.now() - started, firstTokenMs: firstTokenAt ? firstTokenAt - started : null
 		});
-		send('done', { model: model.key, spent: reserved.units, balance: (await aiCredits.balances(req.user.id)).models });
-	} catch (err) {
-		finished = true;
-		streamedTokens = estimateTokens(partial);
-		let info = {
-			gateway: config.aiGateway, gatewayModel: model.ids[config.aiGateway],
-			promptTokens: prompt.estimatedTokens, completionTokens: streamedTokens,
-			costUsd: estimateCost(model, prompt.estimatedTokens, streamedTokens), costEstimated: true,
-			latencyMs: Date.now() - started
-		};
-
-		if (err.name === 'AbortError') {
-			// Nobody is listening any more; just settle the books.
-			if (streamedTokens < CANCEL_REFUND_TOKENS) await aiCredits.release(reserved.requestId, 'cancelled', { ...info, errorCode: 'cancelled' });
-			else await aiCredits.settle(reserved.requestId, info);
-		} else {
-			let code = 'model_unavailable';
-			if (err instanceof aiGateway.GatewayError) {
-				if (err.status === 402) {
-					trippedUntil[model.tier] = Date.now() + TRIP_MS;
-					code = 'resting';
-					console.error(`Jewel AI: gateway refused for lack of balance or a key cap (${err.code}); ${model.tier} tier paused`);
-				} else if (err.status === 429) {
-					code = 'busy';
-				}
-			}
-			console.error(`Jewel AI: answer failed on ${model.key}: ${errSummary(err)}`);
-			await aiCredits.release(reserved.requestId, 'failed', { ...info, errorCode: String(err.code || 'error').slice(0, 48) });
-			send('error', { code, refunded: true });
-		}
+		let spent = (await knex('ai_requests').where({ id: reserved.requestId }).first('units')).units;
+		send('done', { model: model.key, spent, balance: (await aiCredits.balances(req.user.id)).models });
 	} finally {
+		finished = true;
 		inflight--;
 		clearInterval(heartbeat);
 		if (!res.writableEnded) res.end();
 	}
 };
+
+function usageOf(model, estimatedPromptTokens, out) {
+	let completionTokens = out.usage && out.usage.completionTokens != null ? out.usage.completionTokens : estimateTokens(out.text);
+	let promptTokens = out.usage && out.usage.promptTokens != null ? out.usage.promptTokens : estimatedPromptTokens;
+	let costEstimated = !(out.usage && out.usage.costUsd != null);
+	let costUsd = costEstimated ? estimateCost(model, promptTokens, completionTokens) : out.usage.costUsd;
+	return { promptTokens, completionTokens, costUsd, costEstimated };
+}
+
+// The first (chat) answer failed or was cancelled: refund or settle, as before documents.
+async function failFirstAnswer(err, { reserved, model, prompt, partial, started, send }) {
+	let streamedTokens = estimateTokens(partial);
+	let info = {
+		gateway: config.aiGateway, gatewayModel: model.ids[config.aiGateway],
+		promptTokens: prompt.estimatedTokens, completionTokens: streamedTokens,
+		costUsd: estimateCost(model, prompt.estimatedTokens, streamedTokens), costEstimated: true,
+		latencyMs: Date.now() - started
+	};
+
+	if (err.name === 'AbortError') {
+		// Nobody is listening any more; just settle the books.
+		if (streamedTokens < CANCEL_REFUND_TOKENS) await aiCredits.release(reserved.requestId, 'cancelled', { ...info, errorCode: 'cancelled' });
+		else await aiCredits.settle(reserved.requestId, info);
+		return;
+	}
+	let code = gatewayErrorCode(err, model);
+	console.error(`Jewel AI: answer failed on ${model.key}: ${errSummary(err)}`);
+	await aiCredits.release(reserved.requestId, 'failed', { ...info, errorCode: String(err.code || 'error').slice(0, 48) });
+	send('error', { code, refunded: true });
+}
+
+function gatewayErrorCode(err, model) {
+	if (err instanceof aiGateway.GatewayError) {
+		if (err.status === 402) {
+			trippedUntil[model.tier] = Date.now() + TRIP_MS;
+			console.error(`Jewel AI: gateway refused for lack of balance or a key cap (${err.code}); ${model.tier} tier paused`);
+			return 'resting';
+		}
+		if (err.status === 429) return 'busy';
+	}
+	return 'model_unavailable';
+}
+
+/**
+ * Writes the document the first answer asked for: takes its extra answers (falling back to a
+ * shorter size, or none, when the balance is short), streams it from the model, renders it and
+ * stores it in S3. Never throws; failures are sent as events and the extra answers go back.
+ * @returns {Promise<{ promptTokens, completionTokens, costUsd, costEstimated }|null>} the
+ *   document call's usage when the model was called and its answers kept, else null
+ */
+async function writeDocument({ req, reserved, model, prompt, header, chatText, send, signal }) {
+	let sizes = header.size === 'long' ? ['long', 'short'] : ['short'];
+	let size = null, taken = null;
+	try {
+		for (let s of sizes) {
+			taken = await aiCredits.extend(reserved.requestId, aiCatalog.DOC_SIZES[s].units);
+			if (taken) { size = s; break; }
+		}
+	} catch (err) {
+		console.error(`Jewel AI: document reserve failed: ${errSummary(err)}`);
+		send('document_failed', { code: 'error', refunded: true });
+		return null;
+	}
+	if (!taken) {
+		send('document_skipped', { reason: 'balance', needed: aiCatalog.DOC_SIZES[sizes[sizes.length - 1]].units });
+		return null;
+	}
+
+	let units = taken.reduce((n, t) => n + t.units, 0);
+	let docId = aiDocuments.newDocId();
+	let prefix = aiDocuments.prefixFor(req.user.id, docId);
+	try {
+		await knex('ai_documents').insert({
+			id: docId, user_id: req.user.id, request_id: reserved.requestId, kind: header.kind, size,
+			title: header.title, s3_prefix: prefix, units, status: 'writing'
+		});
+	} catch (err) {
+		console.error(`Jewel AI: document row failed: ${errSummary(err)}`);
+		await giveBack(reserved.requestId, taken, docId);
+		send('document_failed', { code: 'error', refunded: true });
+		return null;
+	}
+	send('document_start', { docId, prefix, size, units });
+
+	let messages = buildDocumentPrompt(prompt, header, chatText);
+	let source = '';
+	let sections = 0;
+	let of = header.outline.length || null;
+	let outcome = 'done';
+	let out = null;
+	try {
+		out = await aiGateway.streamChat(model, messages, {
+			userId: req.user.id,
+			signal,
+			maxOutputTokens: aiCatalog.DOC_SIZES[size].maxOutputTokens,
+			totalMs: DOCUMENT_TOTAL_MS,
+			onDelta: (t) => {
+				source += t;
+				let n = (source.match(/^## /gm) || []).length;
+				if (n > sections) {
+					sections = n;
+					send('document_progress', { section: of ? Math.min(n, of) : n, of });
+				}
+			}
+		});
+		if (out.finishReason === 'length') outcome = 'partial';
+	} catch (err) {
+		source = err.partialText || source;
+		if (err.name !== 'AbortError' || estimateTokens(source) < CANCEL_REFUND_TOKENS) {
+			if (err.name !== 'AbortError') console.error(`Jewel AI: document failed on ${model.key}: ${errSummary(err)}`);
+			await giveBack(reserved.requestId, taken, docId);
+			send('document_failed', { code: err.name === 'AbortError' ? 'cancelled' : gatewayErrorCode(err, model), refunded: true });
+			return null;
+		}
+		outcome = 'partial'; // cancelled after real work: keep what was written
+	}
+
+	let codeHeavy = aiDocuments.codeShare(source) > aiDocuments.MAX_CODE_SHARE;
+	if (codeHeavy) outcome = 'partial';
+	let rendered;
+	try {
+		rendered = renderDocument({
+			title: header.title, kind: header.kind, model: model.name, createdAt: new Date(), source,
+			partial: outcome === 'partial' && !codeHeavy, codeHeavy
+		});
+		await aiDocuments.upload(prefix, { html: rendered.html, source });
+	} catch (err) {
+		console.error(`Jewel AI: document store failed: ${errSummary(err)}`);
+		await giveBack(reserved.requestId, taken, docId);
+		send('document_failed', { code: 'store_failed', refunded: true });
+		return null;
+	}
+
+	try {
+		await knex('ai_documents').where({ id: docId }).update({ status: outcome, finished_at: knex.fn.now() });
+	} catch (err) {
+		console.error(`Jewel AI: document status failed: ${errSummary(err)}`); // the page is stored; the status is only a record
+	}
+	send('document_done', { docId, prefix, status: outcome, sections: rendered.sections, charts: rendered.charts });
+	if (out) return usageOf(model, estimateTokens(messages.map(m => m.content).join('\n')), out);
+	let completionTokens = estimateTokens(source);
+	let promptTokens = estimateTokens(messages.map(m => m.content).join('\n'));
+	return { promptTokens, completionTokens, costUsd: estimateCost(model, promptTokens, completionTokens), costEstimated: true };
+}
+
+async function giveBack(requestId, taken, docId) {
+	try {
+		await aiCredits.unextend(requestId, taken);
+		await knex('ai_documents').where({ id: docId }).update({ status: 'failed', finished_at: knex.fn.now() });
+	} catch (err) {
+		console.error(`Jewel AI: document refund failed: ${errSummary(err)}`);
+	}
+}
 
 function estimateCost(model, promptTokens, completionTokens) {
 	return (promptTokens * model.expectedUsd.in + completionTokens * model.expectedUsd.out) / 1e6;

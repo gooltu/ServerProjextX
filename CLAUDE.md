@@ -158,7 +158,7 @@ Players spend AI units won as gifts on answers from models called through RapidR
   - `release()` puts the unit back on the same lot when a request fails, is cancelled early or expires.
   - Times are compared in SQL (`NOW()`) and read back with `UNIX_TIMESTAMP`, so Node's time zone never matters.
 - **Routing:** `utils/aiRouting.js`. `auto` spends only Fast chat lots, soonest expiry first. A Smart model is used only when picked. The model is fixed once per answer.
-- **Prompt:** `utils/aiContext.js` owns the system prompt per purpose (`thread`, `private_ask`, `catch_up`, `group_ask`). It caps input at about 4,000 estimated tokens, dropping the oldest history first, and refuses an oversized question with 413 before anything is held. Output is capped at 1,000 tokens.
+- **Prompt:** `utils/aiContext.js` owns the system prompt per purpose (`thread`, `private_ask`, `catch_up`, `group_ask`). It caps input at about 4,000 estimated tokens, dropping the oldest history first, and refuses an oversized question with 413 before anything is held. Output is capped at 1,000 tokens, except for documents (below).
 - **Gateway:** `utils/aiGateway.js` is the only module holding the keys (`AI_KEY_CHAT_FAST`/`AI_KEY_CHAT_SMART`). It streams SSE with `stream_options.include_usage` and reads `usage.cost` (USD). It sends `user` = HMAC of the user id (`AI_USER_HASH_SECRET`) and `provider.max_price`. `AI_GATEWAY=openrouter` plus `AI_GATEWAY_BASE_URL` switches chat to OpenRouter.
 - **Endpoints** (`routes/ai.js`, at `/ai/`; JWT plus App Check; `AI_ENABLED=true` or 503):
   - `GET models`, `GET wallet`, `GET wallet/history`.
@@ -174,6 +174,33 @@ Players spend AI units won as gifts on answers from models called through RapidR
   - `scripts/ai-cost-report.js [days]` reports cost per model and purpose, in $ and ₹ (`AI_INR_PER_USD`).
   - `scripts/ai-gateway-check.js [--smoke]` checks the RapidRouter balance (`AI_LOW_BALANCE_INR`) and sends one tiny answer per enabled model.
 - The AI tables are in `USER_ID_TABLES`, so deletion and reset clear them. Tests: `test/ai*.test.js` (the gateway is mocked; `routes/ai.js` `resetRateLimits()` is for tests).
+- **Fair use:** `reserve()` refuses with 429 `daily_limit` once a player has started `AI_DAILY_LIMIT` answers (default 100) in 24 hours. Refunded ones don't count. It is counted in SQL under the user lock, so it holds across instances.
+- **Not a coding platform:** the prompts (`utils/aiContext.js`) answer code questions briefly, with at most one short example, and point "build me an app" to a code editor. There are no code documents.
+
+## Jewel AI documents
+
+A thread or private ask can become a **document**: a page in S3, shown in the app as a card and opened in a WebView. The plan is in the shared notes (`ai-documents-plan.md`).
+- **Header:** the model decides. It starts its reply with `@document {"kind","size","title","outline"}`, then a short chat reply. `utils/aiDocuments.js` `HeaderSniffer` takes the header out of the stream.
+  - `kind` must be `report|study|letter|data|guide`. Anything else, `code` included, is plain text.
+  - Only models with `documents: true` and the purposes `thread`/`private_ask` are sniffed.
+- **Cost:** `aiCatalog.DOC_SIZES` sets the size's extra answers and its output cap: `short` = +1 answer and 3,000 tokens, `long` = +3 answers and 8,000 tokens. The chat reply's own answer is on top. A cheaper size only buys a shorter document.
+  - `aiCredits.extend()` takes the extra answers, possibly from several lots of the same model. `unextend()` gives them back. `release()` refunds per lot from the ledger.
+  - **Balance:** a short balance falls back from long to short, then to no document (`document_skipped`).
+- **Writing:** a second gateway call (`aiContext.buildDocumentPrompt`, `totalMs` 6 minutes) writes the Markdown.
+  - SSE events: `document`, `document_start {docId, prefix, size, units}`, `document_progress`, `document_done {status}`, or `document_failed {refunded: true}`, then `done` with the total `spent`.
+  - A gateway or S3 failure, or a cancel before about 200 tokens, gives the extra answers back. The chat reply stays charged.
+  - A cut-off document (`finish_reason: length`), a later cancel, or a mostly-code one (over 40% of lines in fences) is kept as `partial` and charged.
+- **Page:** `utils/aiDocumentRender.js` renders once, when the document is finished, to one self-contained HTML file.
+  - markdown-it with `html: false`, highlight.js, KaTeX MathML, callouts, sortable tables.
+  - Charts are SVG from `utils/aiChartSvg.js`: bar, line and pie, from JSON or `Label: number` lines.
+  - The design-system colours are used in dark and light; `html.print` gives the PDF look.
+  - A CSP `<meta>` allows only the page's own inline script, by hash. It talks to the app only through `ReactNativeWebView.postMessage` (`copy`, `link`).
+- **Storage, like chat media:** `uploads/aidocs/<userId>/<docId>/page.html` and `source.md`.
+  - `POST /ai/documents/url {prefix, file}` signs a 5-minute GET for anyone signed in who holds the prefix.
+  - The S3 lifecycle should expire `uploads/aidocs/` after 7 days, like chat media (a ChatServerConf rule, still to add).
+  - `ai_documents` (migration `20261231120000_ai_documents.js`, in `USER_ID_TABLES`) records each document's prefix, size, units and status.
+- **Deletion and reset:** the server role can't delete objects, so `blankUserDocuments()` overwrites the user's files with empty ones before the rows go. An S3 failure aborts with the rows kept.
+- `GET /ai/models` also returns `documents: {kinds, answers: {short: 2, long: 4}}`. Tests: `test/aiDocuments.test.js`.
 
 ## Game tab gifts (currency packs, story cards, AI credits)
 

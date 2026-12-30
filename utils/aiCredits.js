@@ -12,6 +12,7 @@
 let crypto = require('crypto');
 
 let knex = require('../db/knex');
+let config = require('./config');
 let { getModel, isAvailable, MODELS } = require('./aiCatalog');
 let { pickLot } = require('./aiRouting');
 
@@ -87,7 +88,8 @@ async function grant(trx, userId, { modelKey, units, validDays, source, sourceRe
  * @param {{ model: string, purpose: string, clientRequestId: string, hold?: boolean, units?: number, kind?: string }} opts
  *   hold: true makes a group-ask hold (status held, expires in 5 minutes) instead of a running request
  * @returns {Promise<{ requestId: string, modelKey: string, lotId: number, units: number, holdExpiresAt?: number }>}
- * @throws AiError no_balance (402), in_flight (409), duplicate_request (409), unknown_model (400)
+ * @throws AiError no_balance (402), in_flight (409), duplicate_request (409), unknown_model (400),
+ *   daily_limit (429, the fair-use cap: config.aiDailyLimit answers in any 24 hours)
  */
 async function reserve(userId, opts) {
 	let { model: choice, purpose, clientRequestId } = opts;
@@ -115,6 +117,16 @@ async function reserve(userId, opts) {
 				.count({ n: '*' }).first();
 			if (Number(inflight.n) >= MAX_INFLIGHT_PER_USER)
 				throw new AiError(409, 'in_flight', 'Another answer is still being made');
+
+			// Counted in SQL under the user lock, so it holds across instances.
+			if (config.aiDailyLimit > 0) {
+				let today = await trx('ai_requests').where({ user_id: userId })
+					.whereNotIn('status', ['failed', 'cancelled', 'expired'])
+					.whereRaw('created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)')
+					.count({ n: '*' }).first();
+				if (Number(today.n) >= config.aiDailyLimit)
+					throw new AiError(429, 'daily_limit', "You've reached today's limit, come back tomorrow");
+			}
 
 			let lots = await usableLots(trx, userId).forUpdate();
 			let lot = pickLot(lots, choice, { kind, units });
@@ -205,10 +217,14 @@ async function release(requestId, status, info = {}) {
 		let row = await trx('ai_requests').where({ id: requestId }).forUpdate().first('id', 'user_id', 'lot_id', 'model_key', 'units', 'status');
 		if (!row || (row.status !== 'held' && row.status !== 'running')) return false;
 
-		await trx('ai_credit_lots').where({ id: row.lot_id }).increment('units_left', row.units);
-		await trx('ai_credit_ledger').insert({
-			user_id: row.user_id, lot_id: row.lot_id, model_key: row.model_key, delta: row.units, reason: 'refund', request_id: row.id
-		});
+		// A document's extra answers may have come from other lots (extend), so each lot gets
+		// back what this request still holds from it.
+		for (let { lotId, units } of await heldByLot(trx, row.id, row)) {
+			await trx('ai_credit_lots').where({ id: lotId }).increment('units_left', units);
+			await trx('ai_credit_ledger').insert({
+				user_id: row.user_id, lot_id: lotId, model_key: row.model_key, delta: units, reason: 'refund', request_id: row.id
+			});
+		}
 		await trx('ai_requests').where({ id: row.id }).update({
 			status,
 			error_code: info.errorCode || null,
@@ -222,6 +238,68 @@ async function release(requestId, status, info = {}) {
 			finished_at: trx.fn.now()
 		});
 		return true;
+	});
+}
+
+// What a request still holds, per lot: its spend rows minus its refunds. A request with no
+// ledger rows (none today, but cheap to be safe) holds row.units from row.lot_id.
+async function heldByLot(trx, requestId, row) {
+	let rows = await trx('ai_credit_ledger').where({ request_id: requestId }).whereIn('reason', ['spend', 'refund'])
+		.groupBy('lot_id').select('lot_id', trx.raw('-SUM(delta) as held'));
+	if (!rows.length) return [{ lotId: row.lot_id, units: row.units }];
+	return rows.map(r => ({ lotId: r.lot_id, units: Number(r.held) })).filter(r => r.units > 0);
+}
+
+/**
+ * Takes more answers for a running request (a document's extra answers), from the same
+ * model's lots, soonest expiry first, possibly from several lots.
+ * @returns {Promise<Array<{ lotId, units }>|null>} what was taken, or null if the balance is short
+ *   (nothing is taken then)
+ */
+async function extend(requestId, units) {
+	if (!Number.isInteger(units) || units < 1) throw new AiError(400, 'bad_units', 'units must be a positive integer');
+	return knex.transaction(async trx => {
+		let row = await trx('ai_requests').where({ id: requestId }).first('id', 'user_id', 'model_key', 'status');
+		if (!row || row.status !== 'running') throw new AiError(409, 'not_running', 'The request is not running');
+		await trx('jcusers').where({ id: row.user_id }).forUpdate().first('id');
+
+		let lots = (await usableLots(trx, row.user_id).forUpdate())
+			.filter(l => l.model_key === row.model_key)
+			.sort((a, b) => (Number(a.expires_ts) - Number(b.expires_ts)) || (Number(a.id) - Number(b.id)));
+		if (lots.reduce((n, l) => n + l.units_left, 0) < units) return null;
+
+		let taken = [];
+		let need = units;
+		for (let l of lots) {
+			if (!need) break;
+			let n = Math.min(need, l.units_left);
+			need -= n;
+			taken.push({ lotId: l.id, units: n });
+			await trx('ai_credit_lots').where({ id: l.id }).decrement('units_left', n);
+			await trx('ai_credit_ledger').insert({
+				user_id: row.user_id, lot_id: l.id, model_key: row.model_key, delta: -n, reason: 'spend', request_id: requestId
+			});
+		}
+		await trx('ai_requests').where({ id: requestId }).increment('units', units);
+		return taken;
+	});
+}
+
+/** Gives back what extend() took, while the request itself stays charged. */
+async function unextend(requestId, taken) {
+	if (!taken || !taken.length) return;
+	return knex.transaction(async trx => {
+		let row = await trx('ai_requests').where({ id: requestId }).forUpdate().first('id', 'user_id', 'model_key');
+		if (!row) return;
+		let total = 0;
+		for (let { lotId, units } of taken) {
+			total += units;
+			await trx('ai_credit_lots').where({ id: lotId }).increment('units_left', units);
+			await trx('ai_credit_ledger').insert({
+				user_id: row.user_id, lot_id: lotId, model_key: row.model_key, delta: units, reason: 'refund', request_id: requestId
+			});
+		}
+		await trx('ai_requests').where({ id: requestId }).decrement('units', total);
 	});
 }
 
@@ -324,6 +402,6 @@ async function history(userId, { before, limit }) {
 }
 
 module.exports = {
-	AiError, grant, reserve, claimHold, settle, release, cancelHold, releaseStale, expireLots, balances, history,
+	AiError, grant, reserve, claimHold, settle, release, extend, unextend, cancelHold, releaseStale, expireLots, balances, history,
 	MAX_INFLIGHT_PER_USER, HOLD_SECONDS, MODELS
 };

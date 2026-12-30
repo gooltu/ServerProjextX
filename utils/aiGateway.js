@@ -38,11 +38,11 @@ function anonymousUser(userId) {
 	return 'u_' + crypto.createHmac('sha256', config.aiUserHashSecret).update(String(userId)).digest('hex').slice(0, 24);
 }
 
-function buildBody(model, messages, userId) {
+function buildBody(model, messages, userId, maxOutputTokens) {
 	let body = {
 		model: model.ids[config.aiGateway],
 		messages,
-		max_tokens: model.caps.maxOutputTokens,
+		max_tokens: maxOutputTokens || model.caps.maxOutputTokens,
 		stream: true,
 		stream_options: { include_usage: true },
 		user: anonymousUser(userId)
@@ -95,7 +95,8 @@ const TIMEOUTS = { firstByteMs: 45000, idleMs: 30000, totalMs: 180000 };
  * Streams one chat answer.
  * @param {object} model catalog entry
  * @param {Array} messages OpenAI-shape messages (already trimmed)
- * @param {{ userId: number, signal?: AbortSignal, onDelta: (text: string) => void }} opts
+ * @param {{ userId: number, signal?: AbortSignal, onDelta: (text: string) => void, maxOutputTokens?: number, totalMs?: number }} opts
+ *   maxOutputTokens and totalMs override the model's cap and the total time limit (documents)
  * @returns {Promise<{ text, usage: { promptTokens, completionTokens, costUsd } | null, provider, gatewayRequestId, gatewayModel, finishReason }>}
  * @throws GatewayError (HTTP or stream error; 504 gateway_timeout), NotConfiguredError, AbortError when opts.signal aborts
  */
@@ -116,7 +117,7 @@ async function streamChat(model, messages, opts) {
 		clearTimeout(idleTimer);
 		idleTimer = setTimeout(() => { timedOut = why; ctrl.abort(); }, ms);
 	};
-	let totalTimer = setTimeout(() => { timedOut = 'total'; ctrl.abort(); }, TIMEOUTS.totalMs);
+	let totalTimer = setTimeout(() => { timedOut = 'total'; ctrl.abort(); }, opts.totalMs || TIMEOUTS.totalMs);
 	arm(TIMEOUTS.firstByteMs, 'first_byte');
 
 	let text = '';
@@ -142,7 +143,7 @@ async function streamChat(model, messages, opts) {
 					'Content-Type': 'application/json',
 					Accept: 'text/event-stream'
 				},
-				body: JSON.stringify(buildBody(model, messages, opts.userId)),
+				body: JSON.stringify(buildBody(model, messages, opts.userId, opts.maxOutputTokens)),
 				signal: ctrl.signal
 			});
 		} catch (err) {

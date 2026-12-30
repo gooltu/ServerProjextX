@@ -25,6 +25,7 @@ const USER_ID_TABLES = [
 	'ai_credit_ledger',
 	'ai_requests',
 	'ai_credit_lots',
+	'ai_documents',
 	'achievementusers',
 	'invite'
 ];

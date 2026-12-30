@@ -81,7 +81,7 @@ describe('models and wallet', () => {
 		const res = await request().get('/ai/models').set(auth(user));
 		expect(res.status).toBe(200);
 		expect(res.body.models).toEqual(expect.arrayContaining([
-			{ key: 'llama', name: 'Llama', maker: 'Meta', kind: 'chat', tier: 'fast', unit: 'answer', available: true }
+			{ key: 'llama', name: 'Llama', maker: 'Meta', kind: 'chat', tier: 'fast', unit: 'answer', available: true, documents: true }
 		]));
 		expect(JSON.stringify(res.body)).not.toMatch(/meta-llama|priceGuard|expectedUsd/);
 	});

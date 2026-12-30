@@ -71,6 +71,8 @@ config.aiKeyChatFast = process.env.AI_KEY_CHAT_FAST || null;
 config.aiKeyChatSmart = process.env.AI_KEY_CHAT_SMART || null;
 config.aiUserHashSecret = process.env.AI_USER_HASH_SECRET || (config.env === 'production' ? null : 'dev-ai-user-hash');
 config.aiMaxInflight = parseInt(process.env.AI_MAX_INFLIGHT || '16', 10);
+// Fair use: answers a player may start in any 24 hours (refunded ones don't count). 0 = no cap.
+config.aiDailyLimit = parseInt(process.env.AI_DAILY_LIMIT || '100', 10);
 config.aiDisabledModels = process.env.AI_DISABLED_MODELS || '';
 config.aiInrPerUsd = Number(process.env.AI_INR_PER_USD || '120');
 config.aiLowBalanceInr = process.env.AI_LOW_BALANCE_INR ? Number(process.env.AI_LOW_BALANCE_INR) : null;

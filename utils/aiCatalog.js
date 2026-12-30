@@ -14,11 +14,22 @@ let config = require('./config');
 
 const CHAT_CAPS = Object.freeze({ maxInputTokens: 4000, maxOutputTokens: 1000 });
 
+// Long answers written as a document (utils/aiDocuments.js). The model picks the size; the size
+// sets both the extra answers taken and the output cap, so a cheaper size only buys a shorter
+// document. units is on top of the 1 answer the chat reply already took.
+const DOC_SIZES = Object.freeze({
+	short: Object.freeze({ maxOutputTokens: 3000, units: 1 }),
+	long: Object.freeze({ maxOutputTokens: 8000, units: 3 })
+});
+// No code documents: Jewel AI answers coding questions inline, briefly (utils/aiContext.js).
+const DOC_KINDS = Object.freeze(['report', 'study', 'letter', 'data', 'guide']);
+
 const MODELS = Object.freeze({
 	llama: Object.freeze({
 		key: 'llama', name: 'Llama', maker: 'Meta', kind: 'chat', tier: 'fast', unit: 'answer',
 		ids: Object.freeze({ rapidrouter: 'meta-llama/llama-3.3-70b-instruct', openrouter: 'meta-llama/llama-3.3-70b-instruct' }),
 		caps: CHAT_CAPS,
+		documents: true,
 		priceGuard: Object.freeze({ prompt: 0.15, completion: 0.5 }),
 		expectedUsd: Object.freeze({ in: 0.10, out: 0.32 }),
 		enabled: true
@@ -27,6 +38,7 @@ const MODELS = Object.freeze({
 		key: 'deepseek', name: 'DeepSeek', maker: 'DeepSeek', kind: 'chat', tier: 'fast', unit: 'answer',
 		ids: Object.freeze({ rapidrouter: 'deepseek/deepseek-v4-flash', openrouter: 'deepseek/deepseek-v4-flash' }),
 		caps: CHAT_CAPS,
+		documents: true,
 		priceGuard: Object.freeze({ prompt: 0.15, completion: 0.3 }),
 		expectedUsd: Object.freeze({ in: 0.09, out: 0.18 }),
 		enabled: true
@@ -51,8 +63,8 @@ function isAvailable(key) {
 function publicList() {
 	return Object.values(MODELS).map(m => ({
 		key: m.key, name: m.name, maker: m.maker, kind: m.kind, tier: m.tier, unit: m.unit,
-		available: isAvailable(m.key)
+		available: isAvailable(m.key), documents: Boolean(m.documents)
 	}));
 }
 
-module.exports = { MODELS, getModel, isAvailable, publicList };
+module.exports = { MODELS, DOC_SIZES, DOC_KINDS, getModel, isAvailable, publicList };

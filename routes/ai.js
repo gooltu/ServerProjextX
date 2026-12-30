@@ -42,6 +42,7 @@ router.get('/wallet/history', controller.ai.getHistory);
 router.post('/holds', holdsPerMinute, controller.ai.createHold);
 router.delete('/holds/:id', controller.ai.cancelHold);
 router.post('/chat', chatPerMinute, chatPerHour, controller.ai.chat);
+router.post('/documents/url', perUser(60 * 1000, 60), controller.ai.documentUrl);
 
 module.exports = router;
 
