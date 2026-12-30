@@ -7,7 +7,7 @@ let config = require('../utils/config');
 let aiCatalog = require('../utils/aiCatalog');
 let aiCredits = require('../utils/aiCredits');
 let aiGateway = require('../utils/aiGateway');
-let { buildPrompt, buildDocumentPrompt, estimateTokens, ContextError, PURPOSES, DOCUMENT_PURPOSES } = require('../utils/aiContext');
+let { buildPrompt, buildDocumentPrompt, estimateTokens, ContextError, PURPOSES, HOLD_PURPOSES, DOCUMENT_PURPOSES } = require('../utils/aiContext');
 let aiDocuments = require('../utils/aiDocuments');
 let { renderDocument, tidySource } = require('../utils/aiDocumentRender');
 let knex = require('../db/knex');
@@ -99,12 +99,12 @@ function parseChoice(model) {
 	return typeof model === 'string' ? model : null;
 }
 
-// POST /ai/holds { requestId, model, purpose: 'group_ask' } - takes 1 answer now for a group ask.
+// POST /ai/holds { requestId, model, purpose: 'group_ask' | 'direct_ask' } - takes 1 answer now for an ask shared in a group or 1:1 chat.
 ai.createHold = async function (req, res, next) {
 	let { requestId, purpose } = req.body || {};
 	let choice = parseChoice(req.body && req.body.model);
 	if (typeof requestId !== 'string' || !REQUEST_ID.test(requestId)) return sendError(res, 400, 'bad_input', 'Invalid requestId');
-	if (purpose !== 'group_ask') return sendError(res, 400, 'bad_purpose', 'Holds are only for group asks');
+	if (!HOLD_PURPOSES.includes(purpose)) return sendError(res, 400, 'bad_purpose', 'Holds are only for asks shared in a chat');
 	if (!choice) return sendError(res, 400, 'unknown_model', 'Unknown model');
 	try {
 		let h = await aiCredits.reserve(req.user.id, { model: choice, purpose, clientRequestId: requestId, hold: true });
@@ -156,7 +156,7 @@ ai.chat = async function (req, res, next) {
 
 	if (typeof requestId !== 'string' || !REQUEST_ID.test(requestId)) return sendError(res, 400, 'bad_input', 'Invalid requestId');
 	if (!PURPOSES.includes(purpose)) return sendError(res, 400, 'bad_purpose', 'Unknown purpose');
-	if (holdId !== undefined && (purpose !== 'group_ask' || typeof holdId !== 'string' || !UUID.test(holdId)))
+	if (holdId !== undefined && (!HOLD_PURPOSES.includes(purpose) || typeof holdId !== 'string' || !UUID.test(holdId)))
 		return sendError(res, 400, 'bad_input', 'Invalid holdId');
 	if (!choice) return sendError(res, 400, 'unknown_model', 'Unknown model');
 	if (choice !== 'auto' && !aiCatalog.getModel(choice)) return sendError(res, 400, 'unknown_model', 'Unknown model');

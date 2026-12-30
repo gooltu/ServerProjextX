@@ -158,12 +158,12 @@ Players spend AI units won as gifts on answers from models called through RapidR
   - `release()` puts the unit back on the same lot when a request fails, is cancelled early or expires.
   - Times are compared in SQL (`NOW()`) and read back with `UNIX_TIMESTAMP`, so Node's time zone never matters.
 - **Routing:** `utils/aiRouting.js`. `auto` spends only Fast chat lots, soonest expiry first. A Smart model is used only when picked. The model is fixed once per answer.
-- **Prompt:** `utils/aiContext.js` owns the system prompt per purpose (`thread`, `private_ask`, `catch_up`, `group_ask`). It caps input at about 4,000 estimated tokens, dropping the oldest history first, and refuses an oversized question with 413 before anything is held. Output is capped at 1,000 tokens, except for documents (below).
+- **Prompt:** `utils/aiContext.js` owns the system prompt per purpose (`thread`, `private_ask`, `catch_up`, `group_ask`, `direct_ask`). `direct_ask` is ＠Jewel AI in a 1:1 chat: same as `group_ask`, but the prompt says two people read the answer. Apps before it send `group_ask` for 1:1 asks too. It caps input at about 4,000 estimated tokens, dropping the oldest history first, and refuses an oversized question with 413 before anything is held. Output is capped at 1,000 tokens, except for documents (below).
 - **Gateway:** `utils/aiGateway.js` is the only module holding the keys (`AI_KEY_CHAT_FAST`/`AI_KEY_CHAT_SMART`). It streams SSE with `stream_options.include_usage` and reads `usage.cost` (USD). It sends `user` = HMAC of the user id (`AI_USER_HASH_SECRET`) and `provider.max_price`. `AI_GATEWAY=openrouter` plus `AI_GATEWAY_BASE_URL` switches chat to OpenRouter.
 - **Endpoints** (`routes/ai.js`, at `/ai/`; JWT plus App Check; `AI_ENABLED=true` or 503):
   - `GET models`, `GET wallet`, `GET wallet/history`.
   - `POST chat` streams SSE `meta`, `delta`, then `done` or `error`. Errors found before streaming starts are JSON: 402 `no_balance`, 409 `duplicate_request`/`in_flight`, 503 `busy`/`resting`.
-  - `POST holds` and `DELETE holds/:id`: a group ask holds 1 answer for 5 minutes, then calls `chat` with `holdId`.
+  - `POST holds` and `DELETE holds/:id`: a group or 1:1 ask (`group_ask`/`direct_ask`, `HOLD_PURPOSES`) holds 1 answer for 5 minutes, then calls `chat` with `holdId`; any other purpose gets 400 `bad_purpose`.
   - Per-player rate limits are 6 a minute and 120 an hour.
   - A gateway 402 pauses that tier for 5 minutes.
   - A cancel before about 200 answer tokens is refunded. After that, the answer counts.

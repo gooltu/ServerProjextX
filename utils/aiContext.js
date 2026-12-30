@@ -6,7 +6,9 @@
 //   history is dropped first; the user's own question must fit by itself.
 // - Nothing here is stored or logged.
 
-const PURPOSES = Object.freeze(['thread', 'private_ask', 'catch_up', 'group_ask']);
+const PURPOSES = Object.freeze(['thread', 'private_ask', 'catch_up', 'group_ask', 'direct_ask']);
+// Asks shared in a chat: 1 answer is held first (POST /ai/holds), then the answer is posted to the chat.
+const HOLD_PURPOSES = Object.freeze(['group_ask', 'direct_ask']);
 
 const MAX_ITEMS = 200;
 const MAX_TEXT_CHARS = 8000;
@@ -45,6 +47,8 @@ const SYSTEM = Object.freeze({
 	catch_up: BASE + ' Summarise the group chat messages below for the user who missed them: the main ' +
 		'points and who said what, newest last, in a few short lines. Plain text, no tables.',
 	group_ask: BASE + ' You were asked in a group chat; everyone in the group reads your answer. ' +
+		'Keep it short (a few sentences), plain text, no tables or headings.' + CODING,
+	direct_ask: BASE + ' You were asked in a one-to-one chat between two people; both of them read your answer. ' +
 		'Keep it short (a few sentences), plain text, no tables or headings.' + CODING
 });
 
@@ -150,7 +154,7 @@ function truncateToTokens(text, maxTokens) {
 }
 
 /**
- * @param {string} purpose thread | private_ask | catch_up | group_ask
+ * @param {string} purpose thread | private_ask | catch_up | group_ask | direct_ask
  * @param {object} body the request body: { messages } for thread; { question, context: { quoted?, messages? } } otherwise
  * @param {{ maxInputTokens: number }} caps
  * @returns {{ messages: Array<{ role, content }>, estimatedTokens: number, droppedItems: number }}
@@ -203,4 +207,4 @@ function buildPrompt(purpose, body, caps) {
 	};
 }
 
-module.exports = { buildPrompt, buildDocumentPrompt, estimateTokens, ContextError, PURPOSES, DOCUMENT_PURPOSES, SYSTEM };
+module.exports = { buildPrompt, buildDocumentPrompt, estimateTokens, ContextError, PURPOSES, HOLD_PURPOSES, DOCUMENT_PURPOSES, SYSTEM };
