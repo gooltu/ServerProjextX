@@ -148,4 +148,78 @@ All products are consumables listed in `utils/iapCatalog.js` (`diamond_1`, `diam
 - **History:** `GET /iap/purchases?before=&limit=` (JWT) lists the user's own rows, newest first (50 a page, at most 100), revoked ones included, with `hasMore`. The app's Settings › Transaction history reads it.
 - `iap_purchases` is in `USER_ID_TABLES`, so account deletion and admin reset clear it.
 
+## Jewel AI (phase 1: text chat)
+
+Players spend AI units won as gifts on answers from models called through RapidRouter (`https://rapidrouter.ai/api/v1`, OpenAI-compatible). The design is in `docs/jewel-ai-backend-plan.md`. Users never see tokens or money: chat counts **answers**, and later kinds count images, videos and minutes.
+- **Catalog:** `utils/aiCatalog.js` maps our keys (`llama`, `deepseek`) to gateway model ids, with tier (`fast` = open weights, `smart` = closed), unit, caps and a price guard. Gifts, lots and the app use the key, never the gateway id.
+- **Units:** `utils/aiCredits.js` is the only writer of `ai_credit_lots` (one row per grant, each with `units_left` and `expires_at`), `ai_credit_ledger` (append-only: grant, spend, refund, expire, revoke) and `ai_requests` (metadata only, **never prompt or answer text**).
+  - `grant()` is idempotent on `(source, source_ref, model_key)` and can join a caller's transaction. A gift redeem must call it, not write the tables.
+  - `reserve()` takes the unit **before** the model is called. It locks the `jcusers` row, so parallel requests can't spend the same last unit, and it allows one answer in flight per user.
+  - `release()` puts the unit back on the same lot when a request fails, is cancelled early or expires.
+  - Times are compared in SQL (`NOW()`) and read back with `UNIX_TIMESTAMP`, so Node's time zone never matters.
+- **Routing:** `utils/aiRouting.js`. `auto` spends only Fast chat lots, soonest expiry first. A Smart model is used only when picked. The model is fixed once per answer.
+- **Prompt:** `utils/aiContext.js` owns the system prompt per purpose (`thread`, `private_ask`, `catch_up`, `group_ask`). It caps input at about 4,000 estimated tokens, dropping the oldest history first, and refuses an oversized question with 413 before anything is held. Output is capped at 1,000 tokens, except for documents (below).
+- **Gateway:** `utils/aiGateway.js` is the only module holding the keys (`AI_KEY_CHAT_FAST`/`AI_KEY_CHAT_SMART`). It streams SSE with `stream_options.include_usage` and reads `usage.cost` (USD). It sends `user` = HMAC of the user id (`AI_USER_HASH_SECRET`) and `provider.max_price`. `AI_GATEWAY=openrouter` plus `AI_GATEWAY_BASE_URL` switches chat to OpenRouter.
+- **Endpoints** (`routes/ai.js`, at `/ai/`; JWT plus App Check; `AI_ENABLED=true` or 503):
+  - `GET models`, `GET wallet`, `GET wallet/history`.
+  - `POST chat` streams SSE `meta`, `delta`, then `done` or `error`. Errors found before streaming starts are JSON: 402 `no_balance`, 409 `duplicate_request`/`in_flight`, 503 `busy`/`resting`.
+  - `POST holds` and `DELETE holds/:id`: a group ask holds 1 answer for 5 minutes, then calls `chat` with `holdId`.
+  - Per-player rate limits are 6 a minute and 120 an hour.
+  - A gateway 402 pauses that tier for 5 minutes.
+  - A cancel before about 200 answer tokens is refunded. After that, the answer counts.
+- **Group answers:** the asker's app posts the finished text to the group over XMPP, with no jewel attached. The server never posts.
+- **Admin:** `GET/POST /admin/users/:id/aiCredits` grants support units. It writes an `adminlogs` `ai_credits_grant` row, and the lot's `source_ref` is `adminlogs:<id>`.
+- **Cron:**
+  - `scripts/ai-expire.js` refunds expired holds and stuck requests, and records expired lots.
+  - `scripts/ai-cost-report.js [days]` reports cost per model and purpose, in $ and ₹ (`AI_INR_PER_USD`).
+  - `scripts/ai-gateway-check.js [--smoke]` checks the RapidRouter balance (`AI_LOW_BALANCE_INR`) and sends one tiny answer per enabled model.
+- The AI tables are in `USER_ID_TABLES`, so deletion and reset clear them. Tests: `test/ai*.test.js` (the gateway is mocked; `routes/ai.js` `resetRateLimits()` is for tests).
+- **Fair use:** `reserve()` refuses with 429 `daily_limit` once a player has started `AI_DAILY_LIMIT` answers (default 100) in 24 hours. Refunded ones don't count. It is counted in SQL under the user lock, so it holds across instances.
+- **Not a coding platform:** the prompts (`utils/aiContext.js`) answer code questions briefly, with at most one short example, and point "build me an app" to a code editor. There are no code documents.
+
+## Jewel AI documents
+
+A thread or private ask can become a **document**: a page in S3, shown in the app as a card and opened in a WebView. The plan is in the shared notes (`ai-documents-plan.md`).
+- **Header:** the model decides. It starts its reply with `@document {"kind","size","title","outline"}`, then a short chat reply. `utils/aiDocuments.js` `HeaderSniffer` takes the header out of the stream.
+  - `kind` must be `report|study|letter|data|guide`. Anything else, `code` included, is plain text.
+  - Only models with `documents: true` and the purposes `thread`/`private_ask` are sniffed.
+- **Cost:** `aiCatalog.DOC_SIZES` sets the size's extra answers and its output cap: `short` = +1 answer and 3,000 tokens, `long` = +3 answers and 8,000 tokens. The chat reply's own answer is on top. A cheaper size only buys a shorter document, and a `long` document whose output fits the short cap is charged as `short` (`document_done` carries the final `size` and `units`).
+  - `aiCredits.extend()` takes the extra answers, possibly from several lots of the same model. `unextend()` gives them back. `release()` refunds per lot from the ledger.
+  - **Balance:** a short balance falls back from long to short, then to no document (`document_skipped`).
+- **Writing:** a second gateway call (`aiContext.buildDocumentPrompt`, `totalMs` 6 minutes) writes the Markdown.
+  - SSE events: `document`, `document_start {docId, prefix, size, units}`, `document_progress`, `document_done {status}`, or `document_failed {refunded: true}`, then `done` with the total `spent`.
+  - A gateway or S3 failure, or a cancel before about 200 tokens, gives the extra answers back. The chat reply stays charged.
+  - A cut-off document (`finish_reason: length`), a later cancel, or a mostly-code one (over 40% of lines in fences) is kept as `partial` and charged.
+- **Page:** `utils/aiDocumentRender.js` renders once, when the document is finished, to one self-contained HTML file.
+  - `tidySource()` first repairs the model's Markdown: a ```json block shaped like a chart becomes a ```chart, tables get the blank lines around them, and a `> [!NOTE]` left mid-paragraph starts its own block. The stored `source.md` is the tidied text, and chart blocks don't count toward the 40% code limit.
+  - markdown-it with `html: false`, highlight.js, KaTeX MathML, callouts, sortable tables.
+  - Charts are SVG from `utils/aiChartSvg.js`: bar, line and pie, from JSON or `Label: number` lines.
+  - The design-system colours are used in dark and light; `html.print` gives the PDF look.
+  - A CSP `<meta>` allows only the page's own inline script, by hash. It talks to the app only through `ReactNativeWebView.postMessage` (`copy`, `link`).
+- **Storage, like chat media:** `uploads/aidocs/<userId>/<docId>/page.html` and `source.md`.
+  - `POST /ai/documents/url {prefix, file}` signs a 5-minute GET for anyone signed in who holds the prefix.
+  - The S3 lifecycle should expire `uploads/aidocs/` after 7 days, like chat media (a ChatServerConf rule, still to add).
+  - `ai_documents` (migration `20261231120000_ai_documents.js`, in `USER_ID_TABLES`) records each document's prefix, size, units and status.
+- **Deletion and reset:** the server role can't delete objects, so `blankUserDocuments()` overwrites the user's files with empty ones before the rows go. An S3 failure aborts with the rows kept.
+- `GET /ai/models` also returns `documents: {kinds, answers: {short: 2, long: 4}}`. Tests: `test/aiDocuments.test.js`.
+
+## Game tab gifts (currency packs, story cards, AI credits)
+
+The Game tab's "Win gifts" reuse `gifttasks`/`gifttaskdetails` with a `kind` (migration `20261229120000_gift_kinds.js`). `physical` is the legacy weekly product gift, listed only by the old `/getGiftTasks` (old apps). The new kinds are `currency`, `story_card` and `ai_credit`; their `reward` JSON shapes are validated in `utils/giftCatalog.js`.
+- New kinds use a fixed `min_level`, not the weekly target (`plus_level`). `total_qty`/`current_qty` NULL means unlimited stock. `repeatable` false allows one win ever; `weekly_cap` limits wins in any 7 days.
+- **Status** (migration `20261230120000_gift_status.js`): `gifttasks.status` is `draft` (nobody sees it), `testing` (only the test accounts in `gift_testers` for that gift see and win it), `live` or `disabled`. `enabled` mirrors `status = 'live'`, so `/getGiftTasks` and old readers are unchanged. New-kind gifts are created as drafts; `POST/PUT /admin/gifts` never change the status. Product gifts are only `live` or `disabled`.
+- **Test accounts:** `utils/testAccounts.js` (`ADMIN_GAME_CONTROL_PHONES`, default the 90000000NN E2E pool) is the one rule for admin game control and gift testers.
+- **Catalog:** `GET /gifts/catalog` (JWT) lists every new-kind gift the caller can see (live, or testing with the caller as a tester, marked `testing: true`) by priority with `requirements`, `available`, `inStock`, `quantityLeft`/`totalQuantity` (both null when unlimited), `wins`/`winsThisWeek`, and for story cards the caller's `owned` and `setOwnedCount`.
+- **Available:** currency and story cards always. An AI gift only while `AI_ENABLED` is on and its `reward.modelId` is enabled in `utils/aiCatalog.js`; otherwise the app shows "Coming soon".
+- **Redeem:** `POST /gifts/redeem { giftId, requestId }` (`controllers/gifts.js`). One transaction locks the gift and the user's jewels, checks level, stock, caps and jewels, spends them (logging diamond/coin spends), then credits: `jewels` + `diamondlog`/`coinlog` for currency, a `user_cards` row for a story card, and `aiCredits.grant` (source `gift`, minutes × 60 for audio) for AI. A `gift_redemptions` row is unique on `(user_id, request_id)`, so a retried `requestId` returns the first result (`replay: true`) and never spends twice. Errors carry a `code`: `level_too_low` 403, `missing_jewels`/`sold_out`/`already_won`/`weekly_limit`/`not_available`/`request_reused` 409.
+- **Amount wording:** AI amounts count answers, images, videos or minutes (the unit follows the modality); never "credits".
+- **Admin:** `POST/PUT /admin/gifts` take `kind`, `reward`, `min_level`, `about`, `repeatable`, `weekly_cap`, `more_offer`. A gift's kind can't change; `expected_current_qty` is null for unlimited stock.
+- **Admin test and publish** (`controllers/admingifts.js`, each writes an `adminlogs` row):
+  - `PUT /admin/gifts/:id/status { status }` publishes (`live`), unpublishes (back to `testing`) or disables. `PUT …/enabled` still works and maps to `live`/`disabled`.
+  - `GET/PUT /admin/gifts/:id/testers { user_ids }` replaces the testers (at most 20; a non-test account is refused with 403).
+  - `POST /admin/gifts/:id/testRedeem { user_id, request_id }` runs `gifts.redeemGift` with `asAdmin` (also for drafts) on a test account and answers `result` (`ok`, `replay`, or the app's error `code`) with the tester's `before`/`after` level, jewels and reward balance (AI units in the gift's unit, owned card copies, diamonds/coins). Test wins are real: they spend jewels and use stock.
+  - `PUT /admin/gifts/order { ids }` sets priorities 10, 20, … in that order. `GET /admin/aiModels` lists the AI catalog with each model's `modality` and `available`, plus `aiEnabled`.
+  - Gift rows carry `won`, `won_week` and `test_wins` (from `gift_redemptions`; product gifts count `gifttaskusers`) and `testers`.
+- `gift_redemptions`, `user_cards` and `gift_testers` are in `USER_ID_TABLES`. Tests: `test/gifts.test.js`.
+
 Public legal pages are `GET /privacy`, `/terms` and `/legal.css` (`public/`). The policy text is a draft and needs legal review.

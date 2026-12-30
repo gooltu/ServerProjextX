@@ -4,6 +4,7 @@ let crypto = require('crypto');
 let knex = require('../db/knex');
 let mongooseAdmin = require('./mongooseAdmin');
 let { USER_ID_TABLES } = require('./deleteUser');
+let aiDocuments = require('./aiDocuments');
 let { seedInitialGame, STARTING_JEWELS } = require('./initializeGame');
 
 // Admin "full reset": puts an existing account back where a newly verified player starts, in
@@ -111,6 +112,12 @@ async function resetUser(userId, opts) {
 		await mongooseAdmin.removeUser(userId);
 	} catch (e) {
 		throw httpError(502, `Chat server: ${e.message}. Nothing was changed.`);
+	}
+	// Jewel AI document pages in S3 (utils/aiDocuments.js), before their rows go.
+	try {
+		await aiDocuments.blankUserDocuments(userId);
+	} catch (e) {
+		throw httpError(502, `File storage: ${e.message}. Chat data was cleared; nothing else was changed.`);
 	}
 
 	let signOut = Boolean(opts.signOut);

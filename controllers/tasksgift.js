@@ -47,7 +47,8 @@ tasksgift.getGiftTasks = function (req, res, next) {
 
   knex('gifttasks')
     .select()
-    .where({ enabled: true })
+    // Old apps only know product gifts; the new kinds are served by /gifts/catalog.
+    .where({ enabled: true, kind: 'physical' })
     .orderBy('priority')
     .limit(10).offset(req.body.page * 10)
     .then(gifttasks => {

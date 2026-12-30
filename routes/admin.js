@@ -60,8 +60,18 @@ router.get('/jeweltypes', adminAuth, controller.admingifts.getJewelTypes);
 router.get('/gifts', adminAuth, controller.admingifts.getGifts);
 router.post('/gifts/image', adminAuth, express.raw({ type: 'image/*', limit: '5mb' }), controller.admingifts.uploadGiftImage);
 router.post('/gifts', adminAuth, controller.admingifts.createGift);
+// Before /gifts/:id, which would take "order" as an id.
+router.put('/gifts/order', adminAuth, controller.admingifts.reorderGifts);
 router.put('/gifts/:id', adminAuth, controller.admingifts.updateGift);
 router.put('/gifts/:id/enabled', adminAuth, controller.admingifts.setGiftEnabled);
+router.put('/gifts/:id/status', adminAuth, controller.admingifts.setGiftStatus);
+router.get('/gifts/:id/testers', adminAuth, controller.admingifts.getTesters);
+router.put('/gifts/:id/testers', adminAuth, controller.admingifts.setTesters);
+router.post('/gifts/:id/testRedeem', adminAuth, controller.admingifts.testRedeem);
+router.get('/aiModels', adminAuth, controller.adminai.getAiModels);
+
+router.get('/users/:id/aiCredits', adminAuth, controller.adminai.getUserAiCredits);
+router.post('/users/:id/aiCredits', adminAuth, controller.adminai.grantAiCredits);
 
 router.get('/deletionRequests', adminAuth, controller.admindeletions.listDeletionRequests);
 router.post('/deletionRequests/:id/process', adminAuth, controller.admindeletions.processDeletionRequest);

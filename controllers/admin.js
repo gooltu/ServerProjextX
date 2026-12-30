@@ -8,6 +8,7 @@ let config = require('../utils/config');
 let { BOMB_TASK_MIN, BOMB_TASK_MAX } = require('../utils/taskConstants');
 let adminResetUser = require('../utils/adminResetUser');
 let { popFutureTask } = require('../utils/futureTasks');
+let { isTestPhone } = require('../utils/testAccounts');
 
 let admin = module.exports;
 
@@ -303,9 +304,7 @@ admin.replaceFutureTasks = async function (req, res, next) {
 
 // ---- Game control for E2E test accounts ------------------------------------
 // Setting jewel counts and starting a queued task on demand would be cheating on a real
-// account, so both only work on phones matching ADMIN_GAME_CONTROL_PHONES (default: the
-// 90000000NN E2E pool, stored with country code 91). Both write an adminlogs row.
-const GAME_CONTROL_PHONES = new RegExp(process.env.ADMIN_GAME_CONTROL_PHONES || '^9190000000\\d\\d$');
+// account, so both only work on test accounts (utils/testAccounts.js). Both write an adminlogs row.
 const MAX_JEWEL_COUNT = 100000;
 
 async function gameControlUser(req, res) {
@@ -319,7 +318,7 @@ async function gameControlUser(req, res) {
     res.status(404).json({ error: true, message: 'User not found' });
     return null;
   }
-  if (!GAME_CONTROL_PHONES.test(String(user.phone))) {
+  if (!isTestPhone(user.phone)) {
     res.status(403).json({ error: true, message: 'Game control is only allowed on test accounts' });
     return null;
   }

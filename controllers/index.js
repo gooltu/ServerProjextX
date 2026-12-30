@@ -8,6 +8,7 @@ var controllers = module.exports = {
   game :  require('./game'),
   tasksgame :  require('./tasksgame'),
   tasksgift : require('./tasksgift'),
+  gifts : require('./gifts'),
   achievements : require('./achievements'),
   factory : require('./factory'),
   wallet :  require('./wallet'),
@@ -17,6 +18,8 @@ var controllers = module.exports = {
   admingifts : require('./admingifts'),
   legal : require('./legal'),
   admindeletions : require('./admindeletions'),
-  iap : require('./iap')
+  iap : require('./iap'),
+  ai : require('./ai'),
+  adminai : require('./adminai')
 
 };
