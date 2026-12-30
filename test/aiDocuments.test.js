@@ -136,6 +136,29 @@ describe('HeaderSniffer', () => {
 		expect(s.header).toBeNull();
 	});
 
+	test('a header after a lead-in sentence still counts', () => {
+		let s = new aiDocuments.HeaderSniffer();
+		let out = '';
+		for (let piece of ['Here is your report.\n\n@docu', 'ment {"kind":"report","title":"T"}\nIt covers', ' cities.']) out += s.feed(piece);
+		expect(out).toBe('Here is your report.\n\nIt covers cities.');
+		expect(s.header).toMatchObject({ title: 'T' });
+	});
+
+	test('past the first 600 characters a header line is just text', () => {
+		let s = new aiDocuments.HeaderSniffer();
+		let long = 'word '.repeat(130) + '\n';
+		let out = s.feed(long) + s.feed('@document {"kind":"report","title":"T"}\nmore');
+		expect(out).toBe(long + '@document {"kind":"report","title":"T"}\nmore');
+		expect(s.header).toBeNull();
+		expect(s.decided).toBe(true);
+	});
+
+	test('a line starting with @ is held only until it ends', () => {
+		let s = new aiDocuments.HeaderSniffer();
+		expect(s.feed('@doc')).toBe('');
+		expect(s.feed('tor said hi\nok')).toBe('@doctor said hi\nok');
+	});
+
 	test('a header with no reply after it is read at the end', () => {
 		let s = new aiDocuments.HeaderSniffer();
 		expect(s.feed('@document {"kind":"study","title":"Notes"}')).toBe('');
@@ -240,6 +263,22 @@ describe('POST /ai/chat documents', () => {
 		expect(row).toMatchObject({ user_id: user.id, status: 'done', size: 'short', units: 1, kind: 'report' });
 		const req = await knex('ai_requests').where({ id: row.request_id }).first();
 		expect(req).toMatchObject({ status: 'done', units: 2, completion_tokens: 80 });
+	});
+
+	test('the chat reply is only the lead-in paragraph, even if the model writes on', async () => {
+		const user = await player({ llama: 10 });
+		replyWith([HEADER, 'Here is the report.\n\n', '### 1. Population\n\n| a | b |\n|---|---|\n']);
+		replyWith([DOC]);
+		let ev = events((await chat(user)).text);
+		expect(ev.filter(e => e.event === 'delta').map(e => e.data.t).join('')).toBe('Here is the report.');
+
+		replyWith([HEADER, 'This covers the cities. '.repeat(40)]);
+		replyWith([DOC]);
+		ev = events((await chat(user)).text);
+		const lead = ev.filter(e => e.event === 'delta').map(e => e.data.t).join('');
+		expect(lead.length).toBeLessThanOrEqual(500);
+		expect(lead.endsWith('cities.')).toBe(true);
+		expect(ev.map(e => e.event)).toContain('document_done');
 	});
 
 	test('long takes 4 answers and the long cap', async () => {

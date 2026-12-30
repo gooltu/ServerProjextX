@@ -33,8 +33,9 @@ const DOCUMENT_OFFER = ' Most answers should be short and go straight into the c
 	'clearly wants something long - a report, study notes, a guide, a formal letter, or an analysis of ' +
 	'data, more than about a page - start your reply with exactly one line:\n' +
 	'@document {"kind":"report|study|letter|data|guide","size":"short|long","title":"...","outline":["...","..."]}\n' +
-	'then, on the next lines, two or three sentences for the chat saying what the document covers. ' +
-	'Do not write the document itself; it is written next. Use size "long" only when the user asks for ' +
+	'then, on the next line, ONE short paragraph (two or three sentences) for the chat saying what the ' +
+	'document covers, and stop there. Do not write the document, a table or headings; it is written next. ' +
+	'Use size "long" only when the user asks for ' +
 	'depth or length. Never use @document for code or programs.';
 
 const SYSTEM = Object.freeze({

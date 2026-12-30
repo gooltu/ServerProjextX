@@ -25,6 +25,9 @@ const HISTORY_PAGE_SIZE = 50;
 const HISTORY_MAX_PAGE_SIZE = 100;
 // A document can take a while: up to 8000 tokens at a slow provider's pace.
 const DOCUMENT_TOTAL_MS = 6 * 60 * 1000;
+// After a document header the chat reply is only a lead-in: its first paragraph, at most this
+// long. Models tend to write the whole document there too, so the first call is stopped.
+const MAX_DOC_REPLY_CHARS = 500;
 
 // Per-process state: answers streaming now, and tiers switched off after the gateway said the
 // balance or a key cap ran out (402).
@@ -217,31 +220,58 @@ ai.chat = async function (req, res, next) {
 		chatText += t;
 		send('delta', { t });
 	};
+	// The first call has its own controller, so a document's lead-in can be cut short.
+	let firstCall = new AbortController();
+	let onAbort = () => firstCall.abort();
+	controller.signal.addEventListener('abort', onAbort, { once: true });
+	let leadIn = '';
+	let leadInDone = false;
+	let endLeadIn = (text) => {
+		leadInDone = true;
+		say(text.trim());
+		firstCall.abort();
+	};
+	let take = (text) => {
+		if (!sniffer || !sniffer.header) return say(text);
+		if (leadInDone || !text) return;
+		leadIn += text;
+		let lead = leadIn.replace(/^\s+/, '');
+		let para = lead.search(/\n\s*\n/);
+		if (para > 0) endLeadIn(lead.slice(0, para));
+		else if (lead.length > MAX_DOC_REPLY_CHARS) endLeadIn(cutAtSentence(lead, MAX_DOC_REPLY_CHARS));
+	};
 	try {
 		let out;
 		try {
 			out = await aiGateway.streamChat(model, prompt.messages, {
 				userId: req.user.id,
-				signal: controller.signal,
+				signal: firstCall.signal,
 				onDelta: (t) => {
 					if (firstTokenAt === null) firstTokenAt = Date.now();
 					partial += t;
 					let wasDecided = sniffer && sniffer.decided;
 					let text = sniffer ? sniffer.feed(t) : t;
 					if (sniffer && !wasDecided && sniffer.header) send('document', sniffer.header);
-					say(text);
+					take(text);
 				}
 			});
-			if (sniffer) {
-				let wasDecided = sniffer.decided;
-				let text = sniffer.end();
-				if (!wasDecided && sniffer.header) send('document', sniffer.header);
-				say(text);
-			}
 		} catch (err) {
-			finished = true;
-			await failFirstAnswer(err, { req, reserved, model, prompt, partial, started, send });
-			return;
+			if (!(leadInDone && err.name === 'AbortError' && !controller.signal.aborted)) {
+				finished = true;
+				await failFirstAnswer(err, { req, reserved, model, prompt, partial, started, send });
+				return;
+			}
+			// We stopped it after the lead-in: what was streamed is the whole first answer.
+			out = { text: partial, usage: null, provider: null, gatewayRequestId: null, gatewayModel: model.ids[config.aiGateway], finishReason: 'stopped' };
+		} finally {
+			controller.signal.removeEventListener('abort', onAbort);
+		}
+		if (sniffer) {
+			let wasDecided = sniffer.decided;
+			let text = sniffer.end();
+			if (!wasDecided && sniffer.header) send('document', sniffer.header);
+			take(text);
+			if (sniffer.header && !leadInDone) endLeadIn(cutAtSentence(leadIn.replace(/^\s+/, ''), MAX_DOC_REPLY_CHARS));
 		}
 
 		let first = usageOf(model, prompt.estimatedTokens, out);
@@ -273,6 +303,14 @@ ai.chat = async function (req, res, next) {
 		if (!res.writableEnded) res.end();
 	}
 };
+
+// The text up to its last sentence end within max characters (or the first max characters).
+function cutAtSentence(text, max) {
+	if (text.length <= max) return text;
+	let cut = text.slice(0, max);
+	let end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '), cut.lastIndexOf('।'), cut.lastIndexOf('\n'));
+	return end > max / 3 ? cut.slice(0, end + 1) : cut.trimEnd() + '…';
+}
 
 function usageOf(model, estimatedPromptTokens, out) {
 	let completionTokens = out.usage && out.usage.completionTokens != null ? out.usage.completionTokens : estimateTokens(out.text);

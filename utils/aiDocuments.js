@@ -65,12 +65,16 @@ function parseHeader(line) {
 }
 
 /**
- * Watches the start of a stream for a header line. feed() returns what to pass on as chat text,
- * holding text back only until it knows whether the first line is a header.
+ * Watches the start of a stream for a header line. The header may come after a short lead-in
+ * sentence, so any line within the first SCAN_CHARS characters counts. feed() returns what to
+ * pass on as chat text; only a line that may be a header is held back until it ends.
  */
+const SCAN_CHARS = 600;
+
 class HeaderSniffer {
 	constructor() {
 		this.buffer = '';
+		this.passed = 0;
 		this.decided = false;
 		this.header = null;
 	}
@@ -78,31 +82,58 @@ class HeaderSniffer {
 	feed(t) {
 		if (this.decided) return t;
 		this.buffer += t;
-		let lead = this.buffer.replace(/^\s+/, '');
-		// Not a header as soon as the first characters say so.
-		if (lead.length && !HEADER_TAG.startsWith(lead.slice(0, HEADER_TAG.length)) && !lead.startsWith(HEADER_TAG))
-			return this._decide(null, this.buffer);
-		let nl = lead.indexOf('\n');
-		if (nl === -1) {
-			if (lead.length > MAX_HEADER_CHARS) return this._decide(null, this.buffer);
-			return '';
+		let out = '';
+		for (;;) {
+			let nl = this.buffer.indexOf('\n');
+			let line = (nl === -1 ? this.buffer : this.buffer.slice(0, nl)).replace(/^[ \t]+/, '');
+			let maybe = line.length === 0 || HEADER_TAG.startsWith(line.slice(0, HEADER_TAG.length));
+			if (nl === -1) {
+				if (maybe && this.buffer.length <= MAX_HEADER_CHARS) return out;
+				return out + this._pass(this.buffer.length);
+			}
+			if (line.startsWith(HEADER_TAG)) {
+				let header = parseHeader(line);
+				if (header) {
+					let rest = this.buffer.slice(nl + 1).replace(/^\s+/, '');
+					this._decide(header);
+					return out + rest;
+				}
+			}
+			out += this._pass(nl + 1);
+			if (this.decided) return out + this.buffer;
 		}
-		let header = parseHeader(lead.slice(0, nl));
-		return header ? this._decide(header, lead.slice(nl + 1).replace(/^\s+/, '')) : this._decide(null, this.buffer);
 	}
 
 	// End of stream: whatever is held back is chat text (a header line on its own is still read).
 	end() {
 		if (this.decided) return '';
-		let header = parseHeader(this.buffer);
-		return header ? this._decide(header, '') : this._decide(null, this.buffer);
+		let header = parseHeader(this.buffer.trim());
+		if (header) {
+			this._decide(header);
+			return '';
+		}
+		let rest = this.buffer;
+		this._decide(null);
+		return rest;
 	}
 
-	_decide(header, text) {
+	// Passes the buffer's first n characters on; past SCAN_CHARS, no header is looked for any more.
+	_pass(n) {
+		let text = this.buffer.slice(0, n);
+		this.buffer = this.buffer.slice(n);
+		this.passed += text.length;
+		if (this.passed > SCAN_CHARS) {
+			let rest = this.buffer;
+			this._decide(null);
+			this.buffer = rest;
+		}
+		return text;
+	}
+
+	_decide(header) {
 		this.decided = true;
 		this.header = header;
 		this.buffer = '';
-		return text;
 	}
 }
 
