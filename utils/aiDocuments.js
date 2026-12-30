@@ -137,12 +137,18 @@ class HeaderSniffer {
 	}
 }
 
-/** Share of a document's non-blank lines that sit inside code fences. */
+/** Share of a document's non-blank lines that sit inside code fences. Charts aren't code. */
 function codeShare(source) {
-	let inFence = false, code = 0, total = 0;
+	let inFence = false, chart = false, code = 0, total = 0;
 	for (let line of String(source).split('\n')) {
-		if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; continue; }
+		let m = /^\s*(?:```|~~~)\s*(\S*)/.exec(line);
+		if (m) {
+			if (!inFence) chart = /^(chart|bar|bars)$/i.test(m[1]);
+			inFence = !inFence;
+			continue;
+		}
 		if (!line.trim()) continue;
+		if (inFence && chart) continue;
 		total++;
 		if (inFence) code++;
 	}

@@ -191,6 +191,7 @@ A thread or private ask can become a **document**: a page in S3, shown in the ap
   - A gateway or S3 failure, or a cancel before about 200 tokens, gives the extra answers back. The chat reply stays charged.
   - A cut-off document (`finish_reason: length`), a later cancel, or a mostly-code one (over 40% of lines in fences) is kept as `partial` and charged.
 - **Page:** `utils/aiDocumentRender.js` renders once, when the document is finished, to one self-contained HTML file.
+  - `tidySource()` first repairs the model's Markdown: a ```json block shaped like a chart becomes a ```chart, tables get the blank lines around them, and a `> [!NOTE]` left mid-paragraph starts its own block. The stored `source.md` is the tidied text, and chart blocks don't count toward the 40% code limit.
   - markdown-it with `html: false`, highlight.js, KaTeX MathML, callouts, sortable tables.
   - Charts are SVG from `utils/aiChartSvg.js`: bar, line and pie, from JSON or `Label: number` lines.
   - The design-system colours are used in dark and light; `html.print` gives the PDF look.

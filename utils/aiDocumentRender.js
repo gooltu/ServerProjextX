@@ -16,7 +16,7 @@ let crypto = require('crypto');
 let MarkdownIt = require('markdown-it');
 let hljs = require('highlight.js/lib/common');
 let katex = require('katex');
-let { chartSvg } = require('./aiChartSvg');
+let { chartSvg, parseChart } = require('./aiChartSvg');
 
 const RENDER_VERSION = 1;
 const CALLOUTS = { NOTE: 'Note', TIP: 'Tip', IMPORTANT: 'Important', WARNING: 'Warning', CAUTION: 'Caution' };
@@ -110,6 +110,50 @@ function calloutPlugin(md) {
 			tokens[i + 2].content = tokens[i + 2].content.slice(m[0].length);
 		}
 	});
+}
+
+const FENCE_RE = /^(\s*)(```+|~~~+)\s*([^\s`]*)/;
+const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
+const CALLOUT_INLINE_RE = /\s+>\s*(\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\])/gi;
+
+/**
+ * Small repairs to the model's Markdown, so the page shows what it meant:
+ * - a ```json block that is a chart spec becomes a ```chart block;
+ * - a table gets the blank lines around it that Markdown needs (without
+ *   them, the next paragraph becomes a table row);
+ * - a `> [!NOTE]` left mid-paragraph starts its own block.
+ * Code inside fences is left alone. Used before the code count and rendering.
+ */
+function tidySource(source) {
+	let lines = String(source || '').split('\n');
+	let out = [];
+	let fence = null; // { marker, start, lang } while inside a fence
+	let isTable = (l) => l !== undefined && TABLE_ROW_RE.test(l);
+	for (let i = 0; i < lines.length; i++) {
+		let line = lines[i];
+		let m = FENCE_RE.exec(line);
+		if (fence) {
+			if (m && m[2][0] === fence.marker[0] && m[2].length >= fence.marker.length && !m[3]) {
+				if (fence.lang === 'json' && parseChart(out.slice(fence.start + 1).join('\n'))) {
+					out[fence.start] = out[fence.start].replace(/json/i, 'chart');
+				}
+				fence = null;
+			}
+			out.push(line);
+			continue;
+		}
+		if (m) {
+			fence = { marker: m[2], start: out.length, lang: m[3].toLowerCase() };
+			out.push(line);
+			continue;
+		}
+		if (!isTable(line)) line = line.replace(CALLOUT_INLINE_RE, '\n\n> $1');
+		let prev = out.length ? out[out.length - 1] : '';
+		if (isTable(line) && !isTable(prev) && prev.trim() && isTable(lines[i + 1]) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) out.push('');
+		else if (!isTable(line) && line.trim() && isTable(prev)) out.push('');
+		out.push(line);
+	}
+	return out.join('\n');
 }
 
 function makeMd() {
@@ -310,4 +354,4 @@ function renderDocument(doc) {
 	return { html, sections: toc.length, charts, renderVersion: RENDER_VERSION };
 }
 
-module.exports = { renderDocument, RENDER_VERSION, CSP, SCRIPT_HASH };
+module.exports = { renderDocument, tidySource, RENDER_VERSION, CSP, SCRIPT_HASH };

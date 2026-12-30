@@ -9,7 +9,7 @@ let aiCredits = require('../utils/aiCredits');
 let aiGateway = require('../utils/aiGateway');
 let { buildPrompt, buildDocumentPrompt, estimateTokens, ContextError, PURPOSES, DOCUMENT_PURPOSES } = require('../utils/aiContext');
 let aiDocuments = require('../utils/aiDocuments');
-let { renderDocument } = require('../utils/aiDocumentRender');
+let { renderDocument, tidySource } = require('../utils/aiDocumentRender');
 let knex = require('../db/knex');
 let { errSummary } = require('../utils/logSafe');
 
@@ -429,6 +429,7 @@ async function writeDocument({ req, reserved, model, prompt, header, chatText, s
 		outcome = 'partial'; // cancelled after real work: keep what was written
 	}
 
+	source = tidySource(source);
 	let codeHeavy = aiDocuments.codeShare(source) > aiDocuments.MAX_CODE_SHARE;
 	if (codeHeavy) outcome = 'partial';
 	let rendered;

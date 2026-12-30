@@ -21,7 +21,7 @@ const { s3Mocks, getSignedUrl, signedWith, GetObjectCommand } = require('./helpe
 const aiGateway = require('../utils/aiGateway');
 const aiCredits = require('../utils/aiCredits');
 const aiDocuments = require('../utils/aiDocuments');
-const { renderDocument, CSP } = require('../utils/aiDocumentRender');
+const { renderDocument, tidySource, CSP } = require('../utils/aiDocumentRender');
 const { chartSvg, parseChart } = require('../utils/aiChartSvg');
 const { SYSTEM } = require('../utils/aiContext');
 const config = require('../utils/config');
@@ -171,6 +171,60 @@ describe('codeShare', () => {
 	test('counts lines inside fences', () => {
 		expect(aiDocuments.codeShare('a\nb\n```js\nx\ny\n```\n')).toBe(0.5);
 		expect(aiDocuments.codeShare('just text')).toBe(0);
+	});
+
+	test('a chart is not code', () => {
+		expect(aiDocuments.codeShare('a\nb\n```chart\nx\ny\n```\n')).toBe(0);
+	});
+});
+
+// A chart the way a model actually wrote one: fenced as json, right after a
+// table with no blank lines, and a note left in the middle of a paragraph.
+const CHART_JSON = '{\n  "type": "bar",\n  "labels": ["Delhi", "Mumbai"],\n  "series": [{ "name": "People", "values": [29.2, 21.3] }]\n}';
+const MESSY = [
+	'## Cities',
+	'India is big. > [!NOTE] Figures are estimates.',
+	'The table:',
+	'| City | People |',
+	'| --- | --- |',
+	'| Delhi | 29.2 |',
+	'| Mumbai | 21.3 |',
+	'As a chart:',
+	'```json',
+	CHART_JSON,
+	'```',
+	'Delhi leads.',
+].join('\n');
+
+describe('tidySource', () => {
+	test('turns a json chart spec into a chart block, and leaves other json alone', () => {
+		const t = tidySource(MESSY);
+		expect(t).toContain('```chart\n{');
+		expect(tidySource('```json\n{"name": "x"}\n```')).toBe('```json\n{"name": "x"}\n```');
+	});
+
+	test('puts the blank lines a table needs around it', () => {
+		expect(tidySource(MESSY)).toContain('The table:\n\n| City | People |');
+		expect(tidySource(MESSY)).toContain('| Mumbai | 21.3 |\n\nAs a chart:');
+	});
+
+	test('starts a note left mid-paragraph on its own', () => {
+		expect(tidySource(MESSY)).toContain('India is big.\n\n> [!NOTE] Figures are estimates.');
+	});
+
+	test('never touches what is inside a code block', () => {
+		const code = '```md\nText > [!NOTE] x\n| a |\nmore\n```';
+		expect(tidySource(code)).toBe(code);
+	});
+
+	test('renders as the model meant: a chart, a note, and only the table\'s rows', () => {
+		const t = tidySource(MESSY);
+		expect(aiDocuments.codeShare(t)).toBe(0);
+		const r = renderDocument({ title: 'Cities', kind: 'report', model: 'Llama', source: t });
+		expect(r.charts).toBe(1);
+		expect(r.html).toContain('callout-note');
+		expect((r.html.match(/<tr>/g) || []).length).toBe(3);
+		expect(r.html).toMatch(/<p>Delhi leads\.<\/p>/);
 	});
 });
 
@@ -373,6 +427,18 @@ describe('POST /ai/chat documents', () => {
 		replyWith([DOC], { finishReason: 'length' });
 		ev = events((await chat(user)).text);
 		expect(ev.find(e => e.event === 'document_done').data.status).toBe('partial');
+	});
+
+	test('a chart fenced as json is a chart, not a mostly-code document', async () => {
+		const user = await player({ llama: 10 });
+		replyWith([HEADER, REPLY]);
+		replyWith([MESSY]);
+		const ev = events((await chat(user)).text);
+		expect(ev.find(e => e.event === 'document_done').data).toMatchObject({ status: 'done', charts: 1 });
+		const page = s3Mocks.putObject.mock.calls.find(c => c[0].Key.endsWith('page.html'))[0].Body;
+		expect(page).not.toContain('keeps code short');
+		const source = s3Mocks.putObject.mock.calls.find(c => c[0].Key.endsWith('source.md'))[0].Body;
+		expect(source).toContain('```chart');
 	});
 
 	test('a code "document" is plain text, and group answers never become documents', async () => {
