@@ -274,6 +274,32 @@ describe('group holds', () => {
 		expect(await unitsLeft(user.id)).toBe(1);
 	});
 
+	test('a 1:1 ask holds and answers with direct_ask and its own prompt', async () => {
+		const user = await player({ llama: 2 });
+		const hold = await request().post('/ai/holds').set(auth(user)).send({ requestId: rid(), purpose: 'direct_ask', model: 'auto' });
+		expect(hold.status).toBe(200);
+		expect(await unitsLeft(user.id)).toBe(1);
+
+		replyWith(['Sunday']);
+		const res = await chat(user, {
+			purpose: 'direct_ask', holdId: hold.body.holdId, messages: undefined,
+			question: 'which day?', context: { messages: [{ sender: 'Ravi', text: 'Sat or Sun?' }] }
+		});
+		expect(events(res.text).map(e => e.event)).toEqual(['meta', 'delta', 'done']);
+		const prompt = aiGateway.streamChat.mock.calls[0][1];
+		expect(prompt[0].content).toContain('one-to-one chat');
+		expect(prompt[1].content).toContain('Ravi: Sat or Sun?');
+		expect(await unitsLeft(user.id)).toBe(1);
+	});
+
+	test('holds are only for asks shared in a chat', async () => {
+		const user = await player({ llama: 1 });
+		const hold = await request().post('/ai/holds').set(auth(user)).send({ requestId: rid(), purpose: 'private_ask' });
+		expect(hold.status).toBe(400);
+		expect(hold.body.code).toBe('bad_purpose');
+		expect(await unitsLeft(user.id)).toBe(1);
+	});
+
 	test('no balance: the hold is refused, so nothing is sent to the group', async () => {
 		const user = await player({});
 		const hold = await request().post('/ai/holds').set(auth(user)).send({ requestId: rid(), purpose: 'group_ask' });

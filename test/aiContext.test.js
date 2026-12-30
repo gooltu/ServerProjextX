@@ -46,6 +46,14 @@ describe('thread', () => {
 describe('group purposes', () => {
 	const chat = (n) => Array.from({ length: n }, (_, i) => ({ sender: `P${i}`, text: `${i} ${words(40)}` }));
 
+	test('direct_ask builds like group_ask, with a two-person prompt', () => {
+		const out = buildPrompt('direct_ask', { question: 'which day?', context: { messages: [{ sender: 'Ravi', text: 'Sat?' }] } }, caps);
+		expect(out.messages[0].content).toBe(SYSTEM.direct_ask);
+		expect(SYSTEM.direct_ask).toContain('one-to-one chat');
+		expect(SYSTEM.direct_ask).not.toContain('group');
+		expect(out.messages[1].content).toBe('Recent chat messages:\nRavi: Sat?\n\nQuestion: which day?');
+	});
+
 	test('group_ask folds senders into one user message and keeps the newest lines', () => {
 		const out = buildPrompt('group_ask', { question: 'what time?', context: { messages: chat(100) } }, caps);
 		expect(out.messages).toHaveLength(2);

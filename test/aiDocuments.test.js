@@ -458,10 +458,11 @@ describe('POST /ai/chat documents', () => {
 	});
 
 	test('the prompts carry the coding policy, and only thread and private ask offer documents', () => {
-		for (const p of ['thread', 'private_ask', 'group_ask']) expect(SYSTEM[p]).toContain('code editor');
+		for (const p of ['thread', 'private_ask', 'group_ask', 'direct_ask']) expect(SYSTEM[p]).toContain('code editor');
 		expect(SYSTEM.thread).toContain('@document');
 		expect(SYSTEM.private_ask).toContain('@document');
 		expect(SYSTEM.group_ask).not.toContain('@document');
+		expect(SYSTEM.direct_ask).not.toContain('@document');
 		expect(SYSTEM.catch_up).not.toContain('@document');
 	});
 
