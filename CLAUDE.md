@@ -183,7 +183,7 @@ A thread or private ask can become a **document**: a page in S3, shown in the ap
 - **Header:** the model decides. It starts its reply with `@document {"kind","size","title","outline"}`, then a short chat reply. `utils/aiDocuments.js` `HeaderSniffer` takes the header out of the stream.
   - `kind` must be `report|study|letter|data|guide`. Anything else, `code` included, is plain text.
   - Only models with `documents: true` and the purposes `thread`/`private_ask` are sniffed.
-- **Cost:** `aiCatalog.DOC_SIZES` sets the size's extra answers and its output cap: `short` = +1 answer and 3,000 tokens, `long` = +3 answers and 8,000 tokens. The chat reply's own answer is on top. A cheaper size only buys a shorter document.
+- **Cost:** `aiCatalog.DOC_SIZES` sets the size's extra answers and its output cap: `short` = +1 answer and 3,000 tokens, `long` = +3 answers and 8,000 tokens. The chat reply's own answer is on top. A cheaper size only buys a shorter document, and a `long` document whose output fits the short cap is charged as `short` (`document_done` carries the final `size` and `units`).
   - `aiCredits.extend()` takes the extra answers, possibly from several lots of the same model. `unextend()` gives them back. `release()` refunds per lot from the ledger.
   - **Balance:** a short balance falls back from long to short, then to no document (`document_skipped`).
 - **Writing:** a second gateway call (`aiContext.buildDocumentPrompt`, `totalMs` 6 minutes) writes the Markdown.

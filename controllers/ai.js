@@ -144,7 +144,8 @@ function smallestInputCap() {
  *   document_start    { docId, prefix, size, units }       (its extra answers are taken)
  *   document_skipped  { reason: 'balance', needed }         (not enough answers; the chat text stands)
  *   document_progress { section, of }
- *   document_done     { docId, prefix, status, sections, charts }   (status done | partial)
+ *   document_done     { docId, prefix, status, size, units, sections, charts }   (status done | partial;
+ *                     a long document that fits the short cap is charged as short)
  *   document_failed   { code, refunded }                    (its extra answers are given back)
  * Errors found before streaming starts are ordinary JSON responses.
  */
@@ -444,16 +445,41 @@ async function writeDocument({ req, reserved, model, prompt, header, chatText, s
 		return null;
 	}
 
+	// The model chose the size, but a "long" document that fits the short cap is charged as short.
+	let written = out && out.usage && out.usage.completionTokens != null ? out.usage.completionTokens : estimateTokens(source);
+	let update = { status: outcome, finished_at: knex.fn.now() };
+	if (size !== 'short' && written <= aiCatalog.DOC_SIZES.short.maxOutputTokens) {
+		let back = units - aiCatalog.DOC_SIZES.short.units;
+		try {
+			await aiCredits.unextend(reserved.requestId, takeBack(taken, back));
+			size = 'short';
+			units -= back;
+			Object.assign(update, { size, units });
+		} catch (err) {
+			console.error(`Jewel AI: document size refund failed: ${errSummary(err)}`);
+		}
+	}
 	try {
-		await knex('ai_documents').where({ id: docId }).update({ status: outcome, finished_at: knex.fn.now() });
+		await knex('ai_documents').where({ id: docId }).update(update);
 	} catch (err) {
 		console.error(`Jewel AI: document status failed: ${errSummary(err)}`); // the page is stored; the status is only a record
 	}
-	send('document_done', { docId, prefix, status: outcome, sections: rendered.sections, charts: rendered.charts });
+	send('document_done', { docId, prefix, status: outcome, size, units, sections: rendered.sections, charts: rendered.charts });
 	if (out) return usageOf(model, estimateTokens(messages.map(m => m.content).join('\n')), out);
 	let completionTokens = estimateTokens(source);
 	let promptTokens = estimateTokens(messages.map(m => m.content).join('\n'));
 	return { promptTokens, completionTokens, costUsd: estimateCost(model, promptTokens, completionTokens), costEstimated: true };
+}
+
+// `units` of what extend() took, newest lots first (those expire last).
+function takeBack(taken, units) {
+	let out = [];
+	for (let i = taken.length - 1; i >= 0 && units > 0; i--) {
+		let n = Math.min(units, taken[i].units);
+		out.push({ lotId: taken[i].lotId, units: n });
+		units -= n;
+	}
+	return out;
 }
 
 async function giveBack(requestId, taken, docId) {

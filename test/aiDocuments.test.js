@@ -281,10 +281,24 @@ describe('POST /ai/chat documents', () => {
 		expect(ev.map(e => e.event)).toContain('document_done');
 	});
 
+	test('a long document that comes out short is charged as short', async () => {
+		const user = await player({ llama: 10 });
+		replyWith([HEADER.replace('"short"', '"long"'), REPLY]);
+		replyWith([DOC]); // usage says 40 tokens: well under the short cap
+		const ev = events((await chat(user)).text);
+		expect(ev.find(e => e.event === 'document_start').data).toMatchObject({ size: 'long', units: 3 });
+		expect(ev.find(e => e.event === 'document_done').data).toMatchObject({ size: 'short', units: 1 });
+		expect(ev[ev.length - 1].data.spent).toBe(2);
+		expect(await unitsLeft(user.id)).toBe(8);
+		expect(await knex('ai_documents').first()).toMatchObject({ size: 'short', units: 1 });
+		const ledger = await knex('ai_credit_ledger').where({ user_id: user.id }).whereNot({ reason: 'grant' }).sum({ n: 'delta' }).first();
+		expect(Number(ledger.n)).toBe(-2);
+	});
+
 	test('long takes 4 answers and the long cap', async () => {
 		const user = await player({ llama: 10 });
 		replyWith([HEADER.replace('"short"', '"long"'), REPLY]);
-		replyWith([DOC]);
+		replyWith([DOC], { usage: { promptTokens: 900, completionTokens: 5000, costUsd: 0.0002 } });
 		const ev = events((await chat(user)).text);
 		expect(ev.find(e => e.event === 'document_start').data).toMatchObject({ size: 'long', units: 3 });
 		expect(aiGateway.streamChat.mock.calls[1][2].maxOutputTokens).toBe(8000);
@@ -296,7 +310,7 @@ describe('POST /ai/chat documents', () => {
 		const user = await player({ llama: 2 });
 		await aiCredits.grant(null, user.id, { modelKey: 'llama', units: 2, validDays: 60, source: 'gift', sourceRef: `g${++seq}` });
 		replyWith([HEADER.replace('"short"', '"long"'), REPLY]);
-		replyWith([DOC]);
+		replyWith([DOC], { usage: { promptTokens: 900, completionTokens: 5000, costUsd: 0.0002 } });
 		const ev = events((await chat(user)).text);
 		expect(ev[ev.length - 1].data.spent).toBe(4);
 		expect(await unitsLeft(user.id)).toBe(0);
