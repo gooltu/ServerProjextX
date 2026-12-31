@@ -10,7 +10,11 @@ module.exports = {
       password: process.env.TEST_DB_PASSWORD || 'test',
       database: process.env.TEST_DB_NAME || 'gameserver_test',
       charset: 'utf8',
-      dateStrings: true
+      dateStrings: true,
+      // TLS, as in production: without it a fresh MySQL 8's first caching_sha2_password login
+      // fails (mysql2 won't fetch the RSA key over plaintext). The local server's cert is the
+      // self-signed one MySQL generates at startup, so it isn't verified here.
+      ssl: { rejectUnauthorized: false }
     },
     migrations: {
       directory: './db/migrations'

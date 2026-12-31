@@ -37,6 +37,11 @@ There are three knexfiles, and this split matters:
 - `knexfile_development.js` — gitignored, local dev credentials.
 - `knexfile_production.js` — tracked in git, reads `durl`/`dusername`/`dpassword` from env vars
   (see `.env.example`). This is what the Docker image uses (`NODE_ENV=production` always).
+  It connects over verified TLS (`ssl: 'Amazon RDS'`, the RDS root CAs bundled in mysql2), so
+  `durl` must be the RDS endpoint itself, not a tunnel on localhost. Don't remove it: without
+  TLS, mysql2 can't do a full `caching_sha2_password` login, every reconnect fails, and RDS then
+  blocks the app's IP (`ER_HOST_IS_BLOCKED`, the 28–31 Dec 2026 outage). `knexfile_test.js` uses
+  TLS too, unverified, for the same reason.
 
 ## Architecture
 
