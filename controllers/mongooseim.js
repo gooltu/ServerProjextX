@@ -72,42 +72,6 @@ mongooseim.check_password = function (req, res, next) {
 
 };
 
-mongooseim.get_password = function (req, res, next) {
-
-	res.contentType = "text/plain";
-
-	knex('jcusers').where({ id: req.query.user }).select('id', 'scode')
-		.then((user) => {
-
-			if (user.length > 0) {
-
-				jwt.sign({ id: user[0].id, scode: user[0].scode }, config.secret, { noTimestamp: true }, (err, token) => {
-
-					if (err)
-						next(err);
-
-
-					return res.send(token);
-
-				});
-
-			} else {
-
-				return res.send('');
-
-			}
-
-		})
-		.catch(err => {
-			next(err)
-		})
-
-
-
-
-};
-
-
 // MongooseIM HTTP-auth contract: remove_user (POST, url-encoded user/server/pass).
 // Called by MongooseIM when an admin runs account.removeUser for a JewelChat user
 // (utils/processDeletion.js). MongooseIM only runs its own remove_user hook (MAM,
