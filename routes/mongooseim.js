@@ -15,7 +15,8 @@ router.get('/',  function(req, res, next) {
 
 router.get('/check_password', requireScalar('user'), controller.mongooseim.check_password);
 router.get('/user_exists', requireScalar('user'), controller.mongooseim.user_exists);
-router.get('/get_password', requireScalar('user'), controller.mongooseim.get_password);
+// No get_password: it returned the chat password, which is also the refresh token, to any
+// caller. Logins use SASL PLAIN, so MongooseIM only needs check_password.
 // MongooseIM posts the url-encoded user/server/pass without a form Content-Type, so the
 // app-level urlencoded parser skips it. Take it raw; the controller parses it.
 router.post('/remove_user', express.text({ type: () => true }), requireScalar('user'), controller.mongooseim.remove_user);
